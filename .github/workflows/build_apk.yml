@@ -6,6 +6,9 @@ on:
       - 'app/**'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -25,6 +28,12 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+
+      - name: Read App Version
+        id: app_meta
+        run: |
+          VERSION=$(node -p "require('./app/package.json').version")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
 
       - name: Install frontend dependencies
         working-directory: app
@@ -50,3 +59,13 @@ jobs:
           name: app-debug-apk
           path: app/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+      - name: Publish GitHub Release for In-App Update
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.app_meta.outputs.version }}
+          name: MacroBubble v${{ steps.app_meta.outputs.version }}
+          body: |
+            MacroBubble v${{ steps.app_meta.outputs.version }} Android 安装包（自动构建发布）。
+          files: app/android/app/build/outputs/apk/debug/app-debug.apk
+          make_latest: true

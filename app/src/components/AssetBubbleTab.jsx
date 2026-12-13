@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import Sparkline from './Sparkline';
 
 function getBubbleColor(score) {
@@ -33,6 +33,8 @@ function formatSignedPct(val) {
 }
 
 export default function AssetBubbleTab({ assets }) {
+  const [expandedSymbol, setExpandedSymbol] = useState(null);
+
   if (!Array.isArray(assets) || assets.length === 0) {
     return <div className="empty-state">暂无资产泡沫数据</div>;
   }
@@ -40,14 +42,15 @@ export default function AssetBubbleTab({ assets }) {
   return (
     <div className="tab-content">
       <div className="section-note">
-        按泡沫分从高到低排序 · ≥75 过热 · ≤25 低估（剔除5年绝对价格分位）
+        按泡沫分从高到低排序 · ≥75 过热（注意风险） · ≤25 低估（关注机会）
       </div>
 
-      <div className="card-list">
+      <div className="responsive-card-grid">
         {assets.map((asset) => {
           const score = Number(asset.bubble_score ?? 0);
           const color = getBubbleColor(score);
           const devPositive = Number(asset.ma200_dev) >= 0;
+          const isOpen = expandedSymbol === asset.symbol;
 
           return (
             <article className="data-card" key={asset.symbol}>
@@ -75,6 +78,10 @@ export default function AssetBubbleTab({ assets }) {
                 </div>
               </div>
 
+              {asset.plain_verdict && (
+                <div className="asset-verdict-pill">{asset.plain_verdict}</div>
+              )}
+
               <div className="asset-sparkline-wrap">
                 <Sparkline data={asset.sparkline} color={color} height={46} />
               </div>
@@ -92,7 +99,9 @@ export default function AssetBubbleTab({ assets }) {
                 <div className="metric-cell">
                   <span className="metric-label">周RSI(14)</span>
                   <span className="metric-val">
-                    {asset.weekly_rsi != null ? Number(asset.weekly_rsi).toFixed(1) : '--'}
+                    {asset.weekly_rsi != null
+                      ? Number(asset.weekly_rsi).toFixed(1)
+                      : '--'}
                   </span>
                 </div>
                 <div className="metric-cell">
@@ -107,6 +116,37 @@ export default function AssetBubbleTab({ assets }) {
                     {asset.erp != null ? formatSignedPct(asset.erp) : 'N/A'}
                   </span>
                 </div>
+              </div>
+
+              <div className="explain-wrap">
+                <button
+                  type="button"
+                  className="explain-toggle"
+                  onClick={() =>
+                    setExpandedSymbol(isOpen ? null : asset.symbol)
+                  }
+                >
+                  {isOpen ? '收起指标说明 ▲' : '？看不懂乖离/RSI/ERP，点此解读 ▼'}
+                </button>
+                {isOpen && (
+                  <div className="explain-box">
+                    {asset.what_is && (
+                      <div>
+                        <strong>标の紹介：</strong>
+                        {asset.what_is}
+                      </div>
+                    )}
+                    <div style={{ marginTop: 4 }}>
+                      <strong>200日乖离：</strong>现价偏离 200 天均线的幅度，正得越多越贵，负得越多越跌深。
+                    </div>
+                    <div style={{ marginTop: 3 }}>
+                      <strong>周RSI：</strong>衡量最近 14 周的买盘热度，高于 70 偏热，低于 30 偏冷。
+                    </div>
+                    <div style={{ marginTop: 3 }}>
+                      <strong>PE / ERP：</strong>PE 是市盈率（回本年数）；ERP 是股票收益率减去 10Y 美债利率，越高说明买股票越划算，为负说明估值较贵。
+                    </div>
+                  </div>
+                )}
               </div>
             </article>
           );

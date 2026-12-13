@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Macro Pulse + World Bubble v2.0 Data Engine
-Fetches FRED & Yahoo Finance data, computes liquidity/macro scores and asset bubble scores,
-and writes docs/dashboard_data.json for the MacroBubble Android app.
+Macro Pulse + World Bubble v3.0 Data Engine
+- Fetches FRED & Yahoo Finance data
+- Computes liquidity/macro scores, asset bubble scores, regional summaries, and plain-language explanations
+- Writes docs/dashboard_data.enc (AES-256-GCM encrypted when APP_ACCESS_KEY is set)
 """
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -19,23 +19,81 @@ import pandas as pd
 import yfinance as yf
 from fredapi import Fred
 
+from crypto_utils import write_payload_envelope
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
-OUTPUT_PATH = ROOT_DIR / "docs" / "dashboard_data.json"
+ENC_OUTPUT_PATH = ROOT_DIR / "docs" / "dashboard_data.enc"
+LEGACY_JSON_PATH = ROOT_DIR / "docs" / "dashboard_data.json"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 ASSETS = [
-    {"symbol": "SPY", "name": "标普500", "category": "美股", "has_pe": True},
-    {"symbol": "QQQ", "name": "纳指100", "category": "美股", "has_pe": True},
-    {"symbol": "ASHR", "name": "沪深300", "category": "A股", "has_pe": True},
-    {"symbol": "3033.HK", "name": "恒生科技", "category": "港股", "has_pe": True},
-    {"symbol": "EWJ", "name": "日经/日本", "category": "日股", "has_pe": True},
-    {"symbol": "GLD", "name": "现货黄金", "category": "商品", "has_pe": False},
-    {"symbol": "BTC-USD", "name": "比特币", "category": "加密", "has_pe": False},
+    {
+        "symbol": "SPY",
+        "name": "标普500",
+        "category": "美股",
+        "region": "美国",
+        "map_name": "United States of America",
+        "has_pe": True,
+        "what_is": "美国市值最大的 500 家核心上市公司，代表美股整体大盘。",
+    },
+    {
+        "symbol": "QQQ",
+        "name": "纳指100",
+        "category": "美股",
+        "region": "美国",
+        "map_name": "United States of America",
+        "has_pe": True,
+        "what_is": "美国前 100 家大型科技与成长股（苹果、微软、英伟达等），对利率最敏感。",
+    },
+    {
+        "symbol": "ASHR",
+        "name": "沪深300",
+        "category": "A股",
+        "region": "中国大陆",
+        "map_name": "China",
+        "has_pe": True,
+        "what_is": "A 股最具代表性的 300 家蓝筹龙头公司，反映中国内地核心权益资产。",
+    },
+    {
+        "symbol": "3033.HK",
+        "name": "恒生科技",
+        "category": "港股",
+        "region": "中国香港",
+        "map_name": "Hong Kong",
+        "has_pe": True,
+        "what_is": "港股上市的中国互联网与科技龙头（腾讯、阿里、美团等），弹性极大。",
+    },
+    {
+        "symbol": "EWJ",
+        "name": "日经/日本",
+        "category": "日股",
+        "region": "日本",
+        "map_name": "Japan",
+        "has_pe": True,
+        "what_is": "日本主要大型企业股票组合，受日元汇率与日本央行政策影响显著。",
+    },
+    {
+        "symbol": "GLD",
+        "name": "现货黄金",
+        "category": "商品",
+        "region": "全球",
+        "map_name": None,
+        "has_pe": False,
+        "what_is": "全球避险与抗通胀核心资产，通常在美元走弱或实际利率下行时受益。",
+    },
+    {
+        "symbol": "BTC-USD",
+        "name": "比特币",
+        "category": "加密",
+        "region": "全球",
+        "map_name": None,
+        "has_pe": False,
+        "what_is": "全球流动性最敏感的高波动数字资产，常被视为「全球放水温度计」。",
+    },
 ]
 
 
 def calc_percentile(series: pd.Series, reverse: bool = False, years: int = 5) -> float:
-    """Compute historical percentile of the latest value over the trailing `years` window."""
     s = series.dropna()
     if s.empty:
         return 50.0
@@ -51,13 +109,11 @@ def calc_percentile(series: pd.Series, reverse: bool = False, years: int = 5) ->
 
 
 def to_sparkline(series: pd.Series, points: int = 30, decimals: int = 2) -> list[float]:
-    """Extract the last `points` valid values as a JSON-safe float list."""
     s = series.dropna().tail(points)
     return [round(float(v), decimals) for v in s.tolist()]
 
 
 def calc_wilder_weekly_rsi(daily_close: pd.Series, period: int = 14) -> float:
-    """Resample daily close to W-FRI and compute 14-week Wilder RSI via ewm(alpha=1/14)."""
     weekly = daily_close.resample("W-FRI").last().dropna()
     if len(weekly) < period + 2:
         return 50.0
@@ -68,7 +124,6 @@ def calc_wilder_weekly_rsi(daily_close: pd.Series, period: int = 14) -> float:
     avg_loss = loss.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0.0, np.nan)
     rsi = 100.0 - (100.0 / (1.0 + rs))
-    # When avg_loss == 0 and avg_gain > 0, RSI is 100; when both 0, 50.
     rsi = rsi.where(avg_loss != 0.0, np.where(avg_gain > 0.0, 100.0, 50.0))
     latest = rsi.dropna()
     if latest.empty:
@@ -80,8 +135,7 @@ def fetch_fred_series(fred: Fred, series_id: str, start_date: str) -> pd.Series:
     s = fred.get_series(series_id, observation_start=start_date)
     s = pd.Series(s, dtype="float64")
     s.index = pd.to_datetime(s.index)
-    s = s.sort_index()
-    return s
+    return s.sort_index()
 
 
 def fetch_yf_close(symbol: str, start_date: str) -> pd.Series:
@@ -93,6 +147,42 @@ def fetch_yf_close(symbol: str, start_date: str) -> pd.Series:
     if close.index.tz is not None:
         close.index = close.index.tz_localize(None)
     return close.sort_index()
+
+
+def build_asset_plain_verdict(
+    name: str,
+    status: str,
+    dev: float,
+    rsi: float,
+    erp: float | None,
+) -> str:
+    dev_desc = (
+        f"高于200日均线 {dev:.1f}%"
+        if dev >= 0
+        else f"低于200日均线 {abs(dev):.1f}%"
+    )
+    if rsi >= 68:
+        rsi_desc = "周线动能偏热"
+    elif rsi <= 38:
+        rsi_desc = "周线明显超卖"
+    else:
+        rsi_desc = "周线节奏平稳"
+
+    erp_desc = ""
+    if erp is not None:
+        if erp <= 0:
+            erp_desc = "，股债性价比偏低（估值偏贵）"
+        elif erp >= 2.5:
+            erp_desc = "，股债性价比具备吸引力"
+
+    if status == "过热":
+        tail = "短期拥挤度高，注意止盈或控仓防回调。"
+    elif status == "低估":
+        tail = "已进入左侧低估区，适合分批观察或定投。"
+    else:
+        tail = "温度处于正常区间，按原计划持有即可。"
+
+    return f"{name}当前{dev_desc}，{rsi_desc}{erp_desc}；{tail}"
 
 
 def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], float]:
@@ -108,7 +198,6 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
     dxy = fetch_yf_close("DX-Y.NYB", start_date)
 
     # 1. Net Liquidity 13-week momentum (35%)
-    # WALCL & WTREGEN are in millions of USD; RRPONTSYD is in billions of USD (*1000 -> millions)
     liq_df = pd.concat(
         {"walcl": walcl, "tga": wtregen, "rrp_m": rrp * 1000.0},
         axis=1,
@@ -120,22 +209,21 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
     liq_latest_trillion = round(float(net_liq.iloc[-1]) / 1_000_000.0, 2)
     liq_mom_latest = round(float(net_liq_mom.iloc[-1]), 2)
 
-    # 2. Chicago Fed NFCI (25%, reverse percentile)
+    # 2. NFCI (25%)
     nfci_clean = nfci.dropna()
     nfci_score = calc_percentile(nfci_clean, reverse=True, years=5)
     nfci_latest = round(float(nfci_clean.iloc[-1]), 3)
 
-    # 3. 10Y Real Yield DFII10 (20%, reverse percentile)
+    # 3. DFII10 (20%)
     dfii10_clean = dfii10.dropna()
     dfii10_score = calc_percentile(dfii10_clean, reverse=True, years=5)
     dfii10_latest = round(float(dfii10_clean.iloc[-1]), 2)
 
-    # 4. US Dollar Index DX-Y.NYB (20%, reverse percentile)
+    # 4. DXY (20%)
     dxy_clean = dxy.dropna()
     dxy_score = calc_percentile(dxy_clean, reverse=True, years=5)
     dxy_latest = round(float(dxy_clean.iloc[-1]), 2)
 
-    # DGS10 for ERP
     dgs10_clean = dgs10.dropna()
     dgs10_latest = round(float(dgs10_clean.iloc[-1]), 2)
 
@@ -167,6 +255,8 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
                 "unit": "%",
                 "subtitle": f"净流动性 ${liq_latest_trillion}T",
                 "score": liq_score,
+                "plain_desc": "衡量市场上实际流转的美元现金（美联储总资产减去财政部存款与逆回购）近 3 个月的增减速度。",
+                "how_to_read": "数值为正且分位越高，说明「水龙头在放水」，对股市、黄金和比特币更友好。",
                 "sparkline": to_sparkline(net_liq_mom, points=30, decimals=2),
             },
             {
@@ -177,6 +267,8 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
                 "unit": "",
                 "subtitle": "越低越宽松 (5年反向分位)",
                 "score": nfci_score,
+                "plain_desc": "反映美国银行借钱、企业发债和金融市场的松紧程度，0 以下通常代表整体宽松。",
+                "how_to_read": "数值越低（越负），说明融资越顺畅、系统性金融风险越低，得分越高。",
                 "sparkline": to_sparkline(nfci_clean, points=30, decimals=3),
             },
             {
@@ -187,6 +279,8 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
                 "unit": "%",
                 "subtitle": "越低越友好 (5年反向分位)",
                 "score": dfii10_score,
+                "plain_desc": "扣除通胀预期后的 10 年期美国国债真实回报率，是全球科技股与黄金的「估值地心引力」。",
+                "how_to_read": "实际利率越高，无风险收益越香，对高估值科技股和黄金压制越大；越低越利好风险资产。",
                 "sparkline": to_sparkline(dfii10_clean, points=30, decimals=2),
             },
             {
@@ -197,6 +291,8 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
                 "unit": "",
                 "subtitle": "越弱越利好非美/黄金",
                 "score": dxy_score,
+                "plain_desc": "衡量美元相对欧元、日元、英镑等一篮子主要货币的强弱程度。",
+                "how_to_read": "美元越强，全球资金越容易回流美国、压制港股/A股/黄金；美元走弱时非美资产更容易上涨。",
                 "sparkline": to_sparkline(dxy_clean, points=30, decimals=2),
             },
         ],
@@ -233,7 +329,6 @@ def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, A
                 if raw_pe is not None and isinstance(raw_pe, (int, float)) and raw_pe > 0:
                     pe = round(float(raw_pe), 2)
                     erp = round((100.0 / pe) - dgs10_latest, 2)
-                    # ERP mapping: <=0% -> 100, >=5% -> 0
                     erp_bubble_score = round(
                         float(np.clip((5.0 - erp) / 5.0 * 100.0, 0.0, 100.0)),
                         1,
@@ -261,6 +356,8 @@ def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, A
                 "symbol": symbol,
                 "name": asset["name"],
                 "category": asset["category"],
+                "region": asset["region"],
+                "map_name": asset["map_name"],
                 "price": price,
                 "ma200_dev": dev_latest,
                 "dev_pct": dev_pct,
@@ -270,6 +367,10 @@ def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, A
                 "erp_bubble_score": erp_bubble_score,
                 "bubble_score": bubble_score,
                 "status": status,
+                "what_is": asset["what_is"],
+                "plain_verdict": build_asset_plain_verdict(
+                    asset["name"], status, dev_latest, weekly_rsi, erp
+                ),
                 "sparkline": to_sparkline(close, points=30, decimals=2),
             }
         )
@@ -278,33 +379,133 @@ def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, A
     return results
 
 
+def build_regions(world_bubble: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    region_meta = [
+        ("美国", "United States of America", [-98.5, 39.8]),
+        ("中国大陆", "China", [104.2, 35.8]),
+        ("中国香港", "Hong Kong", [114.17, 22.32]),
+        ("日本", "Japan", [138.25, 36.2]),
+    ]
+    regions: list[dict[str, Any]] = []
+    for region_name, map_name, coords in region_meta:
+        members = [a for a in world_bubble if a["region"] == region_name]
+        if not members:
+            continue
+        avg_score = round(sum(m["bubble_score"] for m in members) / len(members), 1)
+        if avg_score >= 75:
+            status = "过热"
+            conclusion = f"{region_name}市场温度偏高，短期情绪拥挤，建议控制仓位、避免追涨。"
+        elif avg_score <= 25:
+            status = "低估"
+            conclusion = f"{region_name}市场已进入左侧低估区，估值与技术面偏冷，可关注分批布局。"
+        else:
+            status = "正常"
+            conclusion = f"{region_name}市场冷热适中，未见明显泡沫或极端超卖，保持均衡配置即可。"
+
+        regions.append(
+            {
+                "region": region_name,
+                "map_name": map_name,
+                "coords": coords,
+                "score": avg_score,
+                "status": status,
+                "conclusion": conclusion,
+                "assets": [
+                    {
+                        "symbol": m["symbol"],
+                        "name": m["name"],
+                        "price": m["price"],
+                        "bubble_score": m["bubble_score"],
+                        "status": m["status"],
+                        "ma200_dev": m["ma200_dev"],
+                    }
+                    for m in members
+                ],
+            }
+        )
+    return regions
+
+
+def build_plain_summary(
+    macro_pulse: dict[str, Any],
+    world_bubble: list[dict[str, Any]],
+) -> dict[str, str]:
+    m_score = macro_pulse["score"]
+    m_status = macro_pulse["status"]
+    indicators = macro_pulse["indicators"]
+
+    weakest = min(indicators, key=lambda x: x["score"])
+    strongest = max(indicators, key=lambda x: x["score"])
+
+    overheated = [a["name"] for a in world_bubble if a["status"] == "过热"]
+    undervalued = [a["name"] for a in world_bubble if a["status"] == "低估"]
+
+    if m_score >= 65:
+        macro_tone = "全球流动性环境宽松"
+        stance = "整体顺风，可偏向积极配置，但仍需回避已过热的单一品种。"
+    elif m_score >= 35:
+        macro_tone = "宏观流动性中性" + ("偏紧" if m_score < 45 else "偏稳")
+        stance = "大环境不松不紧，建议均衡配置、不追高，重点关注低估资产的分批机会。"
+    else:
+        macro_tone = "宏观流动性偏紧"
+        stance = "资金面逆风，优先控制总仓位与杠杆，耐心等待右侧或深度低估机会。"
+
+    if overheated and undervalued:
+        asset_part = f"{'、'.join(overheated)}过热，{'、'.join(undervalued)}进入低估区"
+    elif overheated:
+        asset_part = f"{'、'.join(overheated)}已进入过热区，其余资产温度正常"
+    elif undervalued:
+        asset_part = f"主要股市温度正常，{'、'.join(undervalued)}进入低估区"
+    else:
+        asset_part = "全球主要股市与大类资产均处于正常温度区间"
+
+    headline = f"{macro_tone}（{m_score}分）；{asset_part}。"
+    macro_plain = (
+        f"当前宏观得分 {m_score}（{m_status}）：主要压制来自「{weakest['name']}」（得分 {weakest['score']}），"
+        f"主要支撑来自「{strongest['name']}」（得分 {strongest['score']}）。"
+    )
+    return {
+        "headline": headline,
+        "macro_plain": macro_plain,
+        "action_hint": stance,
+    }
+
+
 def main() -> None:
     api_key = os.environ.get("FRED_API_KEY", "").strip()
     if not api_key:
         print("Error: FRED_API_KEY environment variable is not set.", file=sys.stderr)
         sys.exit(1)
 
+    access_key = os.environ.get("APP_ACCESS_KEY", "").strip()
+
     fred = Fred(api_key=api_key)
-    # Fetch 6.5 years so 5-year percentile windows remain full after 200D MA / 13W diff warmup
-    start_date = (datetime.now(timezone.utc) - timedelta(days=int(365.25 * 6.5))).strftime("%Y-%m-%d")
+    start_date = (
+        datetime.now(timezone.utc) - timedelta(days=int(365.25 * 6.5))
+    ).strftime("%Y-%m-%d")
 
     macro_pulse, dgs10_latest = build_macro_pulse(fred, start_date)
     world_bubble = build_world_bubble(start_date, dgs10_latest)
+    regions = build_regions(world_bubble)
+    summary = build_plain_summary(macro_pulse, world_bubble)
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     payload = {
         "updated_at": updated_at,
-        "version": "2.0",
+        "version": "3.0",
+        "summary": summary,
+        "regions": regions,
         "macro_pulse": macro_pulse,
         "world_bubble": world_bubble,
     }
 
-    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT_PATH.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(f"Successfully wrote {OUTPUT_PATH} (updated_at={updated_at})")
+    encrypted = write_payload_envelope(ENC_OUTPUT_PATH, payload, access_key)
+    # When encrypted mode is active, remove legacy plaintext JSON so data is not exposed
+    if encrypted and LEGACY_JSON_PATH.exists():
+        LEGACY_JSON_PATH.unlink()
+
+    mode = "encrypted (AES-256-GCM)" if encrypted else "plain envelope"
+    print(f"Successfully wrote {ENC_OUTPUT_PATH} [{mode}] (updated_at={updated_at})")
 
 
 if __name__ == "__main__":

@@ -29,7 +29,10 @@ export default function Sparkline({
 
     const minVal = Math.min(...validData);
     const maxVal = Math.max(...validData);
-    const pad = maxVal === minVal ? Math.abs(maxVal || 1) * 0.05 : (maxVal - minVal) * 0.12;
+    const pad =
+      maxVal === minVal
+        ? Math.abs(maxVal || 1) * 0.05
+        : (maxVal - minVal) * 0.12;
 
     chart.setOption({
       animation: false,
@@ -52,10 +55,7 @@ export default function Sparkline({
           data: validData,
           smooth: 0.3,
           showSymbol: false,
-          lineStyle: {
-            color,
-            width: 1.8
-          },
+          lineStyle: { color, width: 1.8 },
           areaStyle: {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
               { offset: 0, color: `${color}44` },
@@ -66,10 +66,13 @@ export default function Sparkline({
       ]
     });
 
-    const handleResize = () => chart.resize();
-    window.addEventListener('resize', handleResize);
+    const ro = new ResizeObserver(() => {
+      if (chartRef.current) chartRef.current.resize();
+    });
+    ro.observe(el);
+
     return () => {
-      window.removeEventListener('resize', handleResize);
+      ro.disconnect();
     };
   }, [data, color]);
 

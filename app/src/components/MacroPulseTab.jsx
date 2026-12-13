@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import Sparkline from './Sparkline';
 
 function getMacroColor(score) {
@@ -13,7 +13,9 @@ function getMacroBadgeClass(status) {
   return 'badge badge-amber';
 }
 
-export default function MacroPulseTab({ macroPulse }) {
+export default function MacroPulseTab({ macroPulse, summary }) {
+  const [expandedId, setExpandedId] = useState(null);
+
   if (!macroPulse) {
     return <div className="empty-state">暂无宏观数据</div>;
   }
@@ -27,7 +29,7 @@ export default function MacroPulseTab({ macroPulse }) {
       <section className="hero-card">
         <div className="hero-top">
           <div>
-            <div className="hero-label">MACRO PULSE · 宏观流动性综合分</div>
+            <div className="hero-label">MACRO PULSE · 宏观流动性综合分（越高越宽松）</div>
             <div className="hero-score-row">
               <span className="hero-score" style={{ color: scoreColor }}>
                 {score.toFixed(1)}
@@ -46,6 +48,10 @@ export default function MacroPulseTab({ macroPulse }) {
           )}
         </div>
 
+        {summary?.macro_plain && (
+          <p className="hero-plain-text">{summary.macro_plain}</p>
+        )}
+
         <div className="score-bar-track">
           <div
             className="score-bar-fill"
@@ -62,10 +68,12 @@ export default function MacroPulseTab({ macroPulse }) {
         </div>
       </section>
 
-      <div className="card-list">
+      <div className="responsive-card-grid">
         {indicators.map((item) => {
           const itemColor = getMacroColor(Number(item.score ?? 50));
           const weightPct = Math.round(Number(item.weight ?? 0) * 100);
+          const isOpen = expandedId === item.id;
+
           return (
             <article className="data-card" key={item.id}>
               <div className="card-header">
@@ -100,6 +108,34 @@ export default function MacroPulseTab({ macroPulse }) {
                   }}
                 />
               </div>
+
+              {(item.plain_desc || item.how_to_read) && (
+                <div className="explain-wrap">
+                  <button
+                    type="button"
+                    className="explain-toggle"
+                    onClick={() => setExpandedId(isOpen ? null : item.id)}
+                  >
+                    {isOpen ? '收起白话解读 ▲' : '？看不懂这个指标，点此看白话解读 ▼'}
+                  </button>
+                  {isOpen && (
+                    <div className="explain-box">
+                      {item.plain_desc && (
+                        <div>
+                          <strong>这是什么：</strong>
+                          {item.plain_desc}
+                        </div>
+                      )}
+                      {item.how_to_read && (
+                        <div style={{ marginTop: 4 }}>
+                          <strong>怎么看：</strong>
+                          {item.how_to_read}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </article>
           );
         })}

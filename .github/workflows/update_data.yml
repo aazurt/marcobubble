@@ -26,19 +26,25 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r scripts/requirements.txt
 
-      - name: Run data engine
+      - name: Run macro & bubble engine
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
         run: python scripts/fetch_data.py
+
+      - name: Refresh financial news
+        env:
+          APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
+        run: python scripts/fetch_news.py
 
       - name: Commit and push updated data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/dashboard_data.json
+          git add -A docs/
           if git diff --staged --quiet; then
-            echo "No changes in docs/dashboard_data.json"
+            echo "No changes in docs/"
           else
-            git commit -m "chore(data): update dashboard_data.json [skip ci]"
+            git commit -m "chore(data): update encrypted dashboard & news [skip ci]"
             git push
           fi
