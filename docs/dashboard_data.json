@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-13 22:09:32",
+  "updated_at": "2026-12-13 22:28:40",
   "version": "2.0",
   "macro_pulse": {
     "score": 38.3,
@@ -453,14 +453,14 @@
       "symbol": "BTC-USD",
       "name": "比特币",
       "category": "加密",
-      "price": 47895.83,
-      "ma200_dev": -31.29,
+      "price": 47952.19,
+      "ma200_dev": -31.21,
       "dev_pct": 7.8,
-      "weekly_rsi": 28.8,
+      "weekly_rsi": 28.9,
       "pe": null,
       "erp": null,
       "erp_bubble_score": null,
-      "bubble_score": 17.2,
+      "bubble_score": 17.3,
       "status": "低估",
       "sparkline": [
         64128.05,
@@ -492,7 +492,7 @@
         46876.63,
         46930.45,
         47602.06,
-        47895.83
+        47952.19
       ]
     }
   ]
