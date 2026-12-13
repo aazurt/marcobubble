@@ -1,0 +1,10 @@
+{
+  "appId": "com.self.macrobubble",
+  "appName": "MacroBubble",
+  "webDir": "dist",
+  "plugins": {
+    "LocalNotifications": {
+      "iconColor": "#38bdf8"
+    }
+  }
+}
