@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """
-Breaking Financial News Fetcher for MacroBubble v3.0
-Pulls Chinese financial & macro RSS feeds, classifies and deduplicates headlines,
-and writes docs/news_data.enc (encrypted when APP_ACCESS_KEY is set).
+Breaking Financial News Intelligence Engine for MacroBubble v3.1
+Pulls high-signal English primary macro/central-bank/market sources
+(Federal Reserve, NY Fed Treasury/RMP operations, WSJ, MarketWatch, FT,
+Google News EN), runs GitHub Models (openai/gpt-4o-mini) AI noise-filtering,
+Chinese translation, and macro impact analysis, and writes docs/news_data.enc
+(AES-256-GCM when APP_ACCESS_KEY is set).
 """
 
 from __future__ import annotations
 
 import email.utils
+import json
 import os
 import re
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from pathlib import Path
 from typing import Any
 
@@ -27,171 +32,676 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-RSS_FEEDS = [
+GITHUB_MODELS_ENDPOINT = "https://models.github.ai/inference/chat/completions"
+DEFAULT_GITHUB_MODEL = "openai/gpt-4o-mini"
+# Conservative character cap for the user payload so system + user prompt stay well under 6000 tokens
+MAX_INPUT_CHARS = 12_000
+
+NYFED_RMP_URL = (
+    "https://www.newyorkfed.org/markets/domestic-market-operations/"
+    "monetary-policy-implementation/treasury-securities/"
+    "treasury-securities-operational-details"
+)
+
+# High-signal English primary sources (central banks + tier-1 markets/macro/crypto)
+RSS_FEEDS: list[tuple[str, str, str, int]] = [
     (
-        "macro",
-        "https://news.google.com/rss/search?q=%E7%BE%8E%E8%81%94%E5%82%A8+OR+%E9%BB%84%E9%87%91+OR+%E6%AF%94%E7%89%B9%E5%B8%81&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+        "fed_press",
+        "Federal Reserve",
+        "https://www.federalreserve.gov/feeds/press_all.xml",
+        10,
     ),
     (
-        "equities",
-        "https://news.google.com/rss/search?q=%E7%BE%8E%E8%82%A1+OR+%E6%81%92%E7%94%9F%E7%A7%91%E6%8A%80+OR+%E6%B2%AA%E6%B7%B1300+OR+%E6%97%A5%E7%BB%8F&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+        "wsj_markets",
+        "WSJ Markets",
+        "https://feeds.a.dj.com/rss/RSSMarketsMain.xml",
+        12,
     ),
     (
-        "business",
-        "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+        "marketwatch",
+        "MarketWatch",
+        "https://feeds.content.dowjones.io/public/rss/mw_topstories",
+        12,
+    ),
+    (
+        "ft_markets",
+        "Financial Times",
+        "https://www.ft.com/markets?format=rss",
+        12,
+    ),
+    (
+        "gnews_macro_fed_gold_btc",
+        "Google News Macro",
+        (
+            "https://news.google.com/rss/search?"
+            "q=(%22Federal+Reserve%22+OR+FOMC+OR+%22Treasury+yields%22+OR+"
+            "%22reserve+management+purchases%22+OR+gold+OR+bitcoin)+when:2d"
+            "&hl=en-US&gl=US&ceid=US:en"
+        ),
+        14,
+    ),
+    (
+        "gnews_global_equities",
+        "Google News Equities",
+        (
+            "https://news.google.com/rss/search?"
+            "q=(%22S%26P+500%22+OR+Nasdaq+OR+%22Hang+Seng%22+OR+"
+            "%22China+stocks%22+OR+Nikkei+OR+%22Bank+of+Japan%22)+when:2d"
+            "&hl=en-US&gl=US&ceid=US:en"
+        ),
+        10,
+    ),
+    (
+        "gnews_business_en",
+        "Google News Business",
+        "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en",
+        10,
     ),
 ]
+
+ALLOWED_IMPACTS = {"偏利好", "偏利空", "中性"}
+ALLOWED_TAGS = {"宏观", "美股", "A股港股", "日股", "黄金", "加密"}
 
 BREAKING_KEYWORDS = [
-    "突发",
-    "急跌",
-    "暴跌",
-    "暴涨",
-    "飙升",
-    "闪崩",
-    "重挫",
-    "大跌",
-    "大涨",
-    "美联储",
-    "加息",
-    "降息",
-    "CPI",
-    "非农",
-    "央行",
-    "关税",
-    "制裁",
-    "战争",
-    "熔断",
-    "历史新高",
-    "新高",
+    "federal reserve",
+    "fomc",
+    "powell",
+    "rate cut",
+    "rate hike",
+    "reserve management",
+    "rmp",
+    "reinvestment",
+    "quantitative",
+    "cpi",
+    "pce",
+    "payrolls",
+    "nonfarm",
+    "tariff",
+    "sanction",
+    "recession",
+    "treasury yield",
+    "yield surge",
+    "plunge",
+    "slump",
+    "crash",
+    "rally",
+    "record high",
+    "all-time high",
+    "emergency",
+    "bank of japan",
+    "boj",
+    "pboc",
+    "stimulus",
 ]
 
-TAG_RULES = [
-    ("宏观", ["美联储", "央行", "加息", "降息", "利率", "美债", "美元", "通胀", "CPI", "非农", "GDP", "鲍威尔", "流动性", "关税"]),
-    ("美股", ["美股", "标普", "纳指", "道指", "英伟达", "苹果", "微软", "特斯拉", "华尔街"]),
-    ("A股/港股", ["A股", "沪深", "上证", "创业板", "港股", "恒生", "恒指", "中概", "中国经济"]),
-    ("日股", ["日经", "日本央行", "日元", "日股"]),
-    ("黄金", ["黄金", "金价", "贵金属", "白银", "原油"]),
-    ("加密", ["比特币", "BTC", "以太坊", "加密", "币圈", "加密货币"]),
+TAG_RULES: list[tuple[str, list[str]]] = [
+    (
+        "宏观",
+        [
+            "federal reserve",
+            "fed ",
+            "fomc",
+            "powell",
+            "treasury",
+            "rmp",
+            "reserve management",
+            "liquidity",
+            "inflation",
+            "cpi",
+            "pce",
+            "payroll",
+            "gdp",
+            "tariff",
+            "dollar",
+            "central bank",
+            "yield",
+            "interest rate",
+        ],
+    ),
+    (
+        "加密",
+        ["bitcoin", "btc", "crypto", "ethereum", "eth", "stablecoin", "coinbase", "etf"],
+    ),
+    (
+        "黄金",
+        ["gold", "bullion", "silver", "precious metal", "crude oil", "oil price"],
+    ),
+    (
+        "日股",
+        ["nikkei", "topix", "bank of japan", "boj", "yen", "japan"],
+    ),
+    (
+        "A股港股",
+        ["china", "chinese", "hong kong", "hang seng", "csi 300", "pboc", "alibaba", "tencent"],
+    ),
+    (
+        "美股",
+        ["s&p 500", "nasdaq", "dow jones", "wall street", "nvidia", "apple", "microsoft", "tesla", "stocks"],
+    ),
+]
+
+ASSET_RULES: list[tuple[str, list[str]]] = [
+    ("美元流动性", ["fed", "fomc", "rmp", "reserve management", "treasury", "liquidity", "repo", "balance sheet"]),
+    ("美债", ["treasury", "bond", "yield", "10-year", "2-year"]),
+    ("美股", ["s&p 500", "nasdaq", "dow", "wall street", "stocks", "equities", "nvidia"]),
+    ("中概/港股", ["china", "hang seng", "hong kong", "pboc", "alibaba", "tencent"]),
+    ("日股/日元", ["nikkei", "boj", "bank of japan", "yen", "japan"]),
+    ("黄金", ["gold", "bullion", "precious metal"]),
+    ("比特币", ["bitcoin", "btc", "crypto", "ethereum"]),
+    ("美元", ["dollar", "dxy", "greenback", "fx"]),
 ]
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+    "User-Agent": (
+        "Mozilla/5.0 (compatible; Google-Agent; "
+        "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+    ),
+    "Accept": "application/rss+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.8",
 }
 
+AI_SYSTEM_PROMPT = """你是一位服务于宏观对冲基金的资深首席宏观策略师。
+你会收到一批来自美联储官网、纽约联储公开市场操作（含 RMP 储备管理购债计划）、WSJ、MarketWatch、Financial Times 和 Google News 英文财经的一手新闻与公告。
 
-def classify_tag(title: str) -> str:
+请严格完成以下任务：
+1. **深度筛噪**：彻底剔除水文、个股八卦、消费娱乐、公关软文、无实质影响的日常波动和重复报道，只精选对【全球美元流动性、美联储政策、美债、美股、中概/港股、日股、黄金、比特币】真正有实质影响的 **Top 8~12 条核心情报**。
+2. **央行流动性优先**：如果原始列表中包含纽约联储（NY Fed）月度 Treasury / RMP 购债操作计划（尤其是重启或调整 RMP 规模）或美联储重要政策公告，必须优先入选并重点拆解其流动性含义。
+3. **严格输出 JSON**：返回一个 JSON 对象，格式为 `{"items": [ ... ]}`，数组中每条必须包含以下字段：
+   - `title_zh`: 字符串，精炼有力的中文标题（不超过 36 字）
+   - `summary_zh`: 字符串，1~2 句白话拆解发生了什么（点出关键数字、时间或事件本身）
+   - `ai_verdict`: 字符串，AI 核心判断（必须明确指出：这是实质政策转向还是技术性维稳/情绪噪音，以及对仓位或大类资产走势的具体含义，60~120 字）
+   - `impact`: 字符串，只能是 `"偏利好"`、`"偏利空"`、`"中性"` 三者之一（以风险资产/全球流动性视角综合评估）
+   - `affected_assets`: 字符串数组，2~4 个受影响标的，如 `["美元流动性", "美债", "黄金", "比特币"]`
+   - `is_breaking`: 布尔值，仅对重大政策变动、超预期数据、RMP/流动性突变或剧烈市场异动设为 `true`
+   - `tag`: 字符串，只能是 `"宏观"`、`"美股"`、`"A股港股"`、`"日股"`、`"黄金"`、`"加密"` 六者之一
+   - `source`: 字符串，保留英文一手来源名称（如 `"Federal Reserve Bank of New York"`、`"WSJ"`、`"Financial Times"`）
+   - `published_at`: 字符串，沿用输入提供的北京时间（如 `"12-13 22:30"`）
+   - `url`: 字符串，原样保留对应原始条目的 `url`（禁止编造或修改链接）
+
+只输出合法 JSON，不要附带任何解释文字。"""
+
+
+def http_get_bytes(url: str, timeout: int = 15) -> bytes:
+    if requests is not None:
+        resp = requests.get(url, headers=HEADERS, timeout=timeout)
+        resp.raise_for_status()
+        return resp.content
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def strip_html(raw: str | None) -> str:
+    if not raw:
+        return ""
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def classify_tag(text: str) -> str:
+    lowered = text.lower()
     for tag, keywords in TAG_RULES:
-        if any(kw.lower() in title.lower() for kw in keywords):
+        if any(kw in lowered for kw in keywords):
             return tag
-    return "财经"
+    return "宏观"
 
 
-def is_breaking_title(title: str) -> bool:
-    return any(kw.lower() in title.lower() for kw in BREAKING_KEYWORDS)
+def infer_affected_assets(text: str) -> list[str]:
+    lowered = text.lower()
+    matched: list[str] = []
+    for asset, keywords in ASSET_RULES:
+        if any(kw in lowered for kw in keywords):
+            matched.append(asset)
+        if len(matched) >= 3:
+            break
+    return matched or ["全球市场"]
+
+
+def is_breaking_text(text: str) -> bool:
+    lowered = text.lower()
+    return any(kw in lowered for kw in BREAKING_KEYWORDS)
 
 
 def parse_pub_date(raw: str | None) -> tuple[float, str]:
+    now = datetime.now(BEIJING_TZ)
     if not raw:
-        now = datetime.now(BEIJING_TZ)
         return now.timestamp(), now.strftime("%m-%d %H:%M")
+
+    raw_str = raw.strip()
     try:
-        dt = email.utils.parsedate_to_datetime(raw)
+        dt = email.utils.parsedate_to_datetime(raw_str)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         dt_bj = dt.astimezone(BEIJING_TZ)
         return dt_bj.timestamp(), dt_bj.strftime("%m-%d %H:%M")
     except Exception:
-        now = datetime.now(BEIJING_TZ)
+        pass
+
+    try:
+        iso_str = raw_str.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(iso_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt_bj = dt.astimezone(BEIJING_TZ)
+        return dt_bj.timestamp(), dt_bj.strftime("%m-%d %H:%M")
+    except Exception:
         return now.timestamp(), now.strftime("%m-%d %H:%M")
 
 
-def split_title_and_source(raw_title: str, raw_source: str | None) -> tuple[str, str]:
-    clean = re.sub(r"\s+", " ", raw_title or "").strip()
+def split_title_and_source(
+    raw_title: str,
+    raw_source: str | None,
+    default_source: str,
+) -> tuple[str, str]:
+    clean = re.sub(r"\s+", " ", strip_html(raw_title)).strip()
     source = (raw_source or "").strip()
     if " - " in clean:
         parts = clean.rsplit(" - ", 1)
-        if len(parts[1]) <= 24:
+        if 2 <= len(parts[1]) <= 36:
             clean = parts[0].strip()
             if not source:
                 source = parts[1].strip()
-    return clean, source or "财经快讯"
+    return clean, source or default_source
 
 
-def fetch_rss_items(url: str) -> list[dict[str, Any]]:
-    if requests is not None:
-        resp = requests.get(url, headers=HEADERS, timeout=15)
-        resp.raise_for_status()
-        xml_bytes = resp.content
-    else:
-        req = urllib.request.Request(url, headers=HEADERS)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            xml_bytes = resp.read()
+def fetch_nyfed_rmp_items() -> list[dict[str, Any]]:
+    """
+    Scrape the NY Fed Treasury Securities Operational Details page for the latest
+    monthly reinvestment & Reserve Management Purchases (RMP) operational plan.
+    """
+    html = http_get_bytes(NYFED_RMP_URL, timeout=15).decode("utf-8", errors="ignore")
+    tables = re.findall(r"<table[^>]*>(.*?)</table>", html, flags=re.S | re.I)
 
+    schedule_rows: list[tuple[str, str]] = []
+    for table_html in tables:
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", table_html, flags=re.S | re.I)
+        for row_html in rows:
+            cells = re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row_html, flags=re.S | re.I)
+            if len(cells) < 2:
+                continue
+            period = strip_html(cells[0])
+            plan = strip_html(cells[1])
+            if re.search(r"\d{1,2}/\d{1,2}/\d{4}", period) and (
+                "reinvestment" in plan.lower()
+                or "reserve management" in plan.lower()
+                or "desk plans" in plan.lower()
+            ):
+                schedule_rows.append((period, plan))
+        if schedule_rows:
+            break
+
+    if not schedule_rows:
+        return []
+
+    latest_period, latest_plan = schedule_rows[0]
+    prev_context = ""
+    rmp_restarted = False
+    if len(schedule_rows) >= 2:
+        prev_period, prev_plan = schedule_rows[1]
+        prev_context = f" Previous period ({prev_period}): {prev_plan}"
+        latest_has_rmp = (
+            "reserve management purchases" in latest_plan.lower()
+            and "no reserve management purchases" not in latest_plan.lower()
+        )
+        prev_no_rmp = "no reserve management purchases" in prev_plan.lower()
+        rmp_restarted = latest_has_rmp and prev_no_rmp
+
+    now = datetime.now(BEIJING_TZ)
+    headline_prefix = (
+        "NY Fed Restarts Reserve Management Purchases (RMP)"
+        if rmp_restarted
+        else "NY Fed Monthly Treasury & RMP Operational Schedule"
+    )
+    title = f"{headline_prefix} ({latest_period})"
+    summary = f"Period {latest_period}: {latest_plan}{prev_context}"
+
+    return [
+        {
+            "title": title,
+            "summary": summary[:420],
+            "source": "Federal Reserve Bank of New York",
+            "url": NYFED_RMP_URL,
+            "published_at": now.strftime("%m-%d %H:%M"),
+            "ts": now.timestamp(),
+            "tag": "宏观",
+            "is_breaking": True,
+            "priority": True,
+        }
+    ]
+
+
+def fetch_rss_items(url: str, default_source: str, max_items: int = 12) -> list[dict[str, Any]]:
+    xml_bytes = http_get_bytes(url, timeout=15)
     root = ET.fromstring(xml_bytes)
-    items: list[dict[str, Any]] = []
-    for item in root.findall(".//item")[:25]:
-        raw_title = item.findtext("title") or ""
-        link = (item.findtext("link") or "").strip()
-        pub_date = item.findtext("pubDate")
-        source_el = item.find("source")
-        raw_source = source_el.text if source_el is not None else None
 
-        title, source = split_title_and_source(raw_title, raw_source)
-        if not title or len(title) < 6:
+    items: list[dict[str, Any]] = []
+    nodes = root.findall(".//item")
+    is_atom = False
+    if not nodes:
+        nodes = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+        is_atom = True
+
+    for node in nodes[:max_items]:
+        if is_atom:
+            ns = "{http://www.w3.org/2005/Atom}"
+            raw_title = node.findtext(f"{ns}title") or ""
+            link_el = node.find(f"{ns}link")
+            link = (link_el.attrib.get("href", "") if link_el is not None else "").strip()
+            pub_date = node.findtext(f"{ns}updated") or node.findtext(f"{ns}published")
+            raw_desc = node.findtext(f"{ns}summary") or node.findtext(f"{ns}content") or ""
+            raw_source = None
+        else:
+            raw_title = node.findtext("title") or ""
+            link = (node.findtext("link") or "").strip()
+            pub_date = node.findtext("pubDate") or node.findtext("{http://purl.org/dc/elements/1.1/}date")
+            raw_desc = node.findtext("description") or ""
+            source_el = node.find("source")
+            raw_source = source_el.text if source_el is not None else None
+
+        title, source = split_title_and_source(raw_title, raw_source, default_source)
+        if not title or len(title) < 8 or not link:
             continue
 
+        summary = strip_html(raw_desc)
+        if summary.lower().startswith(title.lower()[:40]):
+            summary = summary[len(title) :].strip(" -|:")
+        summary = summary[:200]
+
         ts, display_time = parse_pub_date(pub_date)
+        combined_text = f"{title} {summary}"
         items.append(
             {
                 "title": title,
+                "summary": summary,
                 "source": source,
                 "url": link,
                 "published_at": display_time,
                 "ts": ts,
-                "tag": classify_tag(title),
-                "is_breaking": is_breaking_title(title),
+                "tag": classify_tag(combined_text),
+                "is_breaking": is_breaking_text(combined_text),
+                "priority": default_source == "Federal Reserve",
             }
         )
     return items
 
 
-def build_news_payload(limit: int = 30) -> dict[str, Any]:
-    all_items: list[dict[str, Any]] = []
-    seen_titles: set[str] = set()
+def collect_raw_items() -> list[dict[str, Any]]:
+    raw_items: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
 
-    for feed_name, url in RSS_FEEDS:
+    # 1. NY Fed Treasury / RMP operational plan (highest priority liquidity signal)
+    try:
+        nyfed_items = fetch_nyfed_rmp_items()
+        print(f"Fetched {len(nyfed_items)} item(s) from NY Fed RMP page")
+        for entry in nyfed_items:
+            raw_items.append(entry)
+            seen_keys.add(re.sub(r"[\W_]+", "", entry["title"].lower())[:36])
+    except Exception as exc:
+        print(f"Warning: failed to fetch NY Fed RMP page: {exc}")
+
+    # 2. Primary English RSS feeds
+    for feed_name, default_source, url, max_items in RSS_FEEDS:
         try:
-            fetched = fetch_rss_items(url)
-            print(f"Fetched {len(fetched)} news items from {feed_name}")
+            fetched = fetch_rss_items(url, default_source, max_items=max_items)
+            print(f"Fetched {len(fetched)} items from {feed_name}")
             for entry in fetched:
-                norm_key = re.sub(r"[\W_]+", "", entry["title"])[:24]
-                if norm_key in seen_titles:
+                norm_key = re.sub(r"[\W_]+", "", entry["title"].lower())[:36]
+                if not norm_key or norm_key in seen_keys:
                     continue
-                seen_titles.add(norm_key)
-                all_items.append(entry)
+                seen_keys.add(norm_key)
+                raw_items.append(entry)
         except Exception as exc:
             print(f"Warning: failed to fetch RSS feed {feed_name}: {exc}")
 
-    all_items.sort(key=lambda x: (x["ts"] + (3600 if x["is_breaking"] else 0)), reverse=True)
-    trimmed = all_items[:limit]
-    for entry in trimmed:
-        entry.pop("ts", None)
+    raw_items.sort(
+        key=lambda x: (
+            1 if x.get("priority") else 0,
+            x["ts"] + (3600 if x.get("is_breaking") else 0),
+        ),
+        reverse=True,
+    )
+    return raw_items
+
+
+def _extract_json_block(text: str) -> Any:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"(\{.*\}|\[.*\])", cleaned, flags=re.S)
+        if match:
+            return json.loads(match.group(1))
+        raise
+
+
+def normalize_ai_item(item: dict[str, Any], valid_urls: set[str]) -> dict[str, Any] | None:
+    title_zh = str(item.get("title_zh") or item.get("title") or "").strip()
+    url = str(item.get("url") or "").strip()
+    if not title_zh or not url:
+        return None
+    if valid_urls and url not in valid_urls and not url.startswith(("http://", "https://")):
+        return None
+
+    summary_zh = str(item.get("summary_zh") or "").strip()
+    ai_verdict = str(item.get("ai_verdict") or "").strip()
+
+    impact = str(item.get("impact") or "中性").strip()
+    if impact not in ALLOWED_IMPACTS:
+        if "利好" in impact:
+            impact = "偏利好"
+        elif "利空" in impact:
+            impact = "偏利空"
+        else:
+            impact = "中性"
+
+    tag = str(item.get("tag") or "宏观").strip()
+    if tag == "A股/港股":
+        tag = "A股港股"
+    if tag not in ALLOWED_TAGS:
+        tag = "宏观"
+
+    raw_assets = item.get("affected_assets")
+    if isinstance(raw_assets, list):
+        affected_assets = [str(a).strip() for a in raw_assets if str(a).strip()][:5]
+    elif isinstance(raw_assets, str) and raw_assets.strip():
+        affected_assets = [a.strip() for a in re.split(r"[,，、/]", raw_assets) if a.strip()][:5]
+    else:
+        affected_assets = ["全球市场"]
+
+    return {
+        "title": title_zh,
+        "title_zh": title_zh,
+        "summary_zh": summary_zh,
+        "ai_verdict": ai_verdict,
+        "impact": impact,
+        "affected_assets": affected_assets,
+        "is_breaking": bool(item.get("is_breaking", False)),
+        "tag": tag,
+        "source": str(item.get("source") or "Global Markets").strip(),
+        "published_at": str(item.get("published_at") or "").strip(),
+        "url": url,
+    }
+
+
+def _pack_candidates_within_budget(
+    raw_items: list[dict[str, Any]],
+    max_items: int = 36,
+    max_chars: int = MAX_INPUT_CHARS,
+) -> tuple[list[dict[str, Any]], str]:
+    """
+    Build a compact JSON list of candidate news items staying safely within
+    GitHub Models' input token budget (< 6000 tokens including system prompt).
+    """
+    packed: list[dict[str, Any]] = []
+    running_chars = 2  # []
+
+    for item in raw_items[:max_items]:
+        summary_cap = 320 if item.get("priority") else 140
+        compact = {
+            "title": item["title"][:160],
+            "summary": (item.get("summary") or "")[:summary_cap],
+            "source": item["source"][:48],
+            "published_at": item["published_at"],
+            "url": item["url"],
+        }
+        if item.get("priority"):
+            compact["priority"] = True
+
+        serialized = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        if packed and running_chars + len(serialized) + 1 > max_chars:
+            break
+        packed.append(compact)
+        running_chars += len(serialized) + 1
+
+    return packed, json.dumps(packed, ensure_ascii=False, separators=(",", ":"))
+
+
+def analyze_with_github_models(
+    raw_items: list[dict[str, Any]],
+    github_token: str,
+) -> list[dict[str, Any]] | None:
+    if not github_token or requests is None or not raw_items:
+        return None
+
+    packed_items, compact_json = _pack_candidates_within_budget(raw_items)
+    if not packed_items:
+        return None
+
+    valid_urls = {item["url"] for item in packed_items}
+    model_name = os.environ.get("GITHUB_MODELS_MODEL", DEFAULT_GITHUB_MODEL).strip() or DEFAULT_GITHUB_MODEL
+
+    user_prompt = (
+        "以下是最新抓取的英文一手宏观与财经原始情报列表（北京时间已标注）。"
+        "请按要求去噪精选 Top 8~12 条核心情报并输出结构化 JSON：\n\n"
+        + compact_json
+    )
+
+    headers = {
+        "Authorization": f"Bearer {github_token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+    payload = {
+        "model": model_name,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": AI_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+
+    try:
+        resp = requests.post(
+            GITHUB_MODELS_ENDPOINT,
+            headers=headers,
+            json=payload,
+            timeout=60,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            print(f"Warning: GitHub Models ({model_name}) returned empty choices")
+            return None
+
+        text_out = str(choices[0].get("message", {}).get("content") or "").strip()
+        if not text_out:
+            print(f"Warning: GitHub Models ({model_name}) returned empty message content")
+            return None
+
+        parsed = _extract_json_block(text_out)
+        raw_list = parsed.get("items") if isinstance(parsed, dict) else parsed
+        if not isinstance(raw_list, list):
+            print(f"Warning: GitHub Models ({model_name}) JSON missing items list")
+            return None
+
+        normalized: list[dict[str, Any]] = []
+        for entry in raw_list:
+            if not isinstance(entry, dict):
+                continue
+            norm = normalize_ai_item(entry, valid_urls)
+            if norm is not None:
+                normalized.append(norm)
+
+        if normalized:
+            print(
+                f"GitHub Models ({model_name}) distilled {len(packed_items)} raw items "
+                f"({len(user_prompt)} chars) -> {len(normalized)} core intel items"
+            )
+            return normalized[:12]
+    except Exception as exc:
+        print(f"Warning: GitHub Models API call ({model_name}) failed: {exc}")
+
+    return None
+
+
+def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> list[dict[str, Any]]:
+    fallback: list[dict[str, Any]] = []
+    for entry in raw_items[:limit]:
+        combined = f"{entry['title']} {entry.get('summary', '')}"
+        fallback.append(
+            {
+                "title": entry["title"],
+                "title_zh": entry["title"],
+                "summary_zh": entry.get("summary") or "未启用 GitHub Models AI 解读，当前展示英文一手原始快讯。",
+                "ai_verdict": "",
+                "impact": "中性",
+                "affected_assets": infer_affected_assets(combined),
+                "is_breaking": bool(entry.get("is_breaking", False)),
+                "tag": entry.get("tag") if entry.get("tag") in ALLOWED_TAGS else "宏观",
+                "source": entry["source"],
+                "published_at": entry["published_at"],
+                "url": entry["url"],
+            }
+        )
+    return fallback
+
+
+def build_news_payload(limit: int = 12) -> dict[str, Any]:
+    raw_items = collect_raw_items()
+    github_token = os.environ.get("GITHUB_TOKEN", "").strip()
+
+    ai_items: list[dict[str, Any]] | None = None
+    if github_token:
+        ai_items = analyze_with_github_models(raw_items, github_token)
+    else:
+        print("Info: GITHUB_TOKEN not set; gracefully degrading to raw English primary feed.")
+
+    if ai_items:
+        final_items = ai_items[:limit]
+        ai_enabled = True
+    else:
+        final_items = build_fallback_items(raw_items, limit=max(limit, 15))
+        ai_enabled = False
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     return {
+        "engine": "v3.1-github-models",
+        "ai_enabled": ai_enabled,
         "updated_at": updated_at,
-        "count": len(trimmed),
-        "items": trimmed,
+        "raw_count": len(raw_items),
+        "count": len(final_items),
+        "items": final_items,
     }
 
 
 def main() -> None:
     access_key = os.environ.get("APP_ACCESS_KEY", "").strip()
-    payload = build_news_payload(limit=30)
+    payload = build_news_payload(limit=12)
     encrypted = write_payload_envelope(NEWS_OUTPUT_PATH, payload, access_key)
     mode = "encrypted (AES-256-GCM)" if encrypted else "plain envelope"
-    print(f"Successfully wrote {NEWS_OUTPUT_PATH} [{mode}] ({payload['count']} items)")
+    ai_tag = "AI-curated" if payload["ai_enabled"] else "raw-fallback"
+    print(
+        f"Successfully wrote {NEWS_OUTPUT_PATH} [{mode} | {ai_tag}] "
+        f"({payload['count']} items from {payload['raw_count']} raw)"
+    )
 
 
 if __name__ == "__main__":

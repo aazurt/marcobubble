@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  models: read
 
 jobs:
   fetch-news:
@@ -22,12 +23,13 @@ jobs:
           cache: 'pip'
           cache-dependency-path: scripts/requirements.txt
 
-      - name: Install cryptography
-        run: pip install cryptography
+      - name: Install Python dependencies
+        run: pip install requests cryptography
 
       - name: Fetch breaking news
         env:
           APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/fetch_news.py
 
       - name: Commit and push news
@@ -38,6 +40,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes in docs/news_data.enc"
           else
-            git commit -m "chore(news): update breaking financial news [skip ci]"
+            git commit -m "chore(news): update AI macro breaking news [skip ci]"
             git push
           fi

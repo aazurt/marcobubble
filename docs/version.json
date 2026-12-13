@@ -1,6 +1,6 @@
 {
-  "version": "3.0.0",
+  "version": "3.1.0",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.0.0：新增全球地图与白话结论、指标一键解读、突发财经快讯、匿名访问密钥加密保护以及应用内检查更新。",
-  "updated_at": "2026-12-13 22:45:00"
+  "release_notes": "v3.1.0：突发新闻全面升级为「英文一手宏观源 + AI 筛噪深度解读」情报引擎（直连美联储/纽约联储 RMP、WSJ、FT、MarketWatch），新增 AI 核心判断高亮区、多空倾向标签、受影响标的胶囊与英文原文溯源。",
+  "updated_at": "2026-12-13 23:50:00"
 }
