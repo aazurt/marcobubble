@@ -2,19 +2,15 @@ name: Update Breaking Financial News
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
-  models: read
 
 jobs:
   fetch-news:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      models: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,7 +28,9 @@ jobs:
       - name: Fetch breaking news
         env:
           APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
         run: python scripts/fetch_news.py
 
       - name: Commit and push news
