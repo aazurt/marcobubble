@@ -533,6 +533,25 @@ class NormalizeExplainedItemTest(unittest.TestCase):
         self.assertEqual(item["facts"][0]["value"], "130亿美元")
         self.assertNotIn("100亿美元", item["what"])
 
+    def test_explain_picks_uses_deterministic_nyfed_analysis_without_llm(self):
+        raw = {
+            **self.RAW,
+            "feed": "nyfed_rmp",
+            "title": "NY Fed Restarts RMP (12/14/2026 - 1/14/2027): The Desk plans to conduct approximately $12.4 billion in reinvestment purchases and an additional approximately $10 billion in reserve management purchases",
+            "body": (
+                "New York Fed open market desk operating plan for 12/14/2026 - 1/14/2027: "
+                "The Desk plans to conduct approximately $12.4 billion in reinvestment purchases "
+                "and an additional approximately $10 billion in reserve management purchases over the noted monthly period. "
+                "Reserve management purchases (RMP) are outright Treasury purchases that add reserves (cash) to the banking system."
+            ),
+            "source": "Federal Reserve Bank of New York",
+        }
+        with mock.patch.object(fn, "call_llm_json") as llm:
+            explained = fn.explain_picks([raw], "test-key")
+        llm.assert_not_called()
+        self.assertIn(raw["key"], explained)
+        self.assertEqual(explained[raw["key"]]["facts"][1]["value"], "100亿美元")
+
     def test_corrects_exact_unit_errors_instead_of_dropping_priority_news(self):
         item = fn.normalize_explained_item(
             {
