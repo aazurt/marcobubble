@@ -39,7 +39,7 @@ jobs:
       - name: Refresh financial news
         env:
           APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
         run: python scripts/fetch_news.py
 
       - name: Commit and push updated data
