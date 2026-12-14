@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4-grounded"
+ENGINE_VERSION = "v4-grounded-facts"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -369,10 +369,10 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 - impact：这条新闻对 affected_assets 第一个资产是 "偏利好" | "偏利空" | "中性"
 
 铁律：
-1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元），严禁编造、估算或凭记忆补充数字。原文没有数字时 facts 返回 []，不要硬凑。
+1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元），严禁编造、估算或凭记忆补充数字。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
 2. 说人话：不用「鹰派、鸽派、流动性、估值、风险偏好、承压、提振」这类词；绕不开的术语用括号解释，如「加息（借钱变贵）」。
 3. 禁止空话：不写「值得关注」「保持谨慎」「或将影响」「不确定性上升」，要给出明确方向。
-4. text 为空时只根据 title 写：facts 只取 title 里的数字，logic 写常识性因果，不要假装读过正文。
+4. text 为空时只根据 title 写：facts 只取 title 里的数字；title 里也没有数字时不要输出该条。不要假装读过正文。
 
 示例（输入是一条美联储加息新闻时的输出）：
 {"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","黄金","比特币"],"impact":"偏利空"}]}
@@ -871,9 +871,11 @@ def is_fact_grounded(value: str, source_values: set[float]) -> bool:
     is_basis_points = "基点" in lowered or "bp" in lowered
     is_percent = "%" in lowered or "百分" in lowered
 
+    has_numeric_data = False
     for match in matches:
         if match.group(3):
             continue
+        has_numeric_data = True
         try:
             number = float(match.group(1).replace(",", ""))
         except ValueError:
@@ -888,7 +890,7 @@ def is_fact_grounded(value: str, source_values: set[float]) -> bool:
             candidates.add(number * 100)
         if not any(_round_num(c) in source_values for c in candidates):
             return False
-    return True
+    return has_numeric_data
 
 
 def _extract_json_block(text: str) -> Any:
@@ -1124,6 +1126,9 @@ def normalize_explained_item(
             dropped.append(f"{label}={value}")
     if dropped:
         print(f"WARN: dropped unverifiable fact(s) for '{title_zh}': {'; '.join(dropped)}")
+    if not facts:
+        print(f"WARN: dropping '{title_zh}': no verifiable source numbers")
+        return None
 
     raw_logic = entry.get("logic")
     if isinstance(raw_logic, str):
@@ -1133,6 +1138,9 @@ def normalize_explained_item(
         for step in (raw_logic if isinstance(raw_logic, list) else [])
     ]
     logic = [step for step in logic if step][:4]
+    if not logic:
+        print(f"WARN: dropping '{title_zh}': missing reasoning chain")
+        return None
 
     impact = str(entry.get("impact") or "中性").strip()
     if impact not in ALLOWED_IMPACTS:
@@ -1189,7 +1197,7 @@ def explain_picks(
             for idx, item in id_to_raw.items()
         ]
         user_prompt = (
-            "请逐条解读下面的新闻并返回 JSON（必须包含 items 数组，每个输入 id 对应一条）：\n"
+            "请逐条解读下面的新闻并返回 JSON（必须包含 items 数组；没有硬数字的输入 id 可省略）：\n"
             + json.dumps(packed, ensure_ascii=False, separators=(",", ":"))
         )
         parsed = call_llm_json(

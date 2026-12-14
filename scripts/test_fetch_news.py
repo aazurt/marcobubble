@@ -82,6 +82,46 @@ class NormalizeExplainedItemTest(unittest.TestCase):
             fn.normalize_explained_item({"id": 1, "title_zh": "标题", "takeaway": ""}, self.RAW)
         )
 
+    def test_rejects_items_without_verified_facts(self):
+        base_entry = {
+            "id": 1,
+            "title_zh": "美联储突然强硬",
+            "what": "美联储表态要抑制通胀。",
+            "logic": ["通胀压力上升", "政策可能收紧", "股市资金流出"],
+            "takeaway": "美股短期容易跌",
+            "affected_assets": ["美股"],
+            "impact": "偏利空",
+        }
+        self.assertIsNone(fn.normalize_explained_item({**base_entry, "facts": []}, self.RAW))
+        self.assertIsNone(
+            fn.normalize_explained_item(
+                {**base_entry, "facts": [{"label": "失业率", "value": "5.1%"}]},
+                self.RAW,
+            )
+        )
+
+    def test_rejects_items_without_reasoning_chain(self):
+        self.assertIsNone(
+            fn.normalize_explained_item(
+                {
+                    "id": 1,
+                    "title_zh": "美联储加息到4.25%",
+                    "what": "美联储加息0.25个百分点。",
+                    "facts": [{"label": "加息后利率", "value": "4%~4.25%"}],
+                    "logic": [],
+                    "takeaway": "美股短期容易跌",
+                    "affected_assets": ["美股"],
+                    "impact": "偏利空",
+                },
+                self.RAW,
+            )
+        )
+
+    def test_calendar_only_values_are_not_hard_data(self):
+        source = fn.source_number_set(FOMC_TEXT)
+        self.assertFalse(fn.is_fact_grounded("12月9日", source))
+        self.assertTrue(fn.is_fact_grounded("12月9日起加息到4.25%", source))
+
 
 class CondenseBodyTest(unittest.TestCase):
     def test_keeps_lead_and_number_sentences_within_budget(self):
