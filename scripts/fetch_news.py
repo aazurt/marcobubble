@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.8-clean-conclusions"
+ENGINE_VERSION = "v4.9-clean-conclusions"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -245,6 +245,7 @@ ASSET_TEXT_ALIASES = {
 }
 POSITIVE_IMPACT_PHRASES = ("更有吸引力", "更有利", "更划算", "走强", "受益", "上涨", "走高", "上扬", "支撑", "机会赚钱", "利好")
 NEGATIVE_IMPACT_PHRASES = ("下跌", "走低", "走弱", "受压", "承压", "压力", "贬值", "受挫", "亏损", "利空", "流出")
+_CLAUSE_SPLIT_RE = re.compile(r"(?<!\d),(?!\d)|[，;；。!！?？\n]")
 
 # Filter out bank personnel, individual enforcement actions, and routine admin notices
 NOISE_KEYWORDS = [
@@ -1611,7 +1612,7 @@ def align_assets_with_takeaway(assets: list[str], takeaway: str) -> list[str]:
 
 def strip_empty_takeaway_clauses(text: str) -> str:
     """Remove filler advice/watch clauses that add no directional information."""
-    clauses = [clause.strip() for clause in re.split(r"[,，;；。!！?？\n]+", text) if clause.strip()]
+    clauses = [clause.strip() for clause in _CLAUSE_SPLIT_RE.split(text) if clause.strip()]
     kept: list[str] = []
     for clause in clauses:
         compact = re.sub(r"\s+", "", clause)
@@ -1634,7 +1635,7 @@ def strip_empty_takeaway_clauses(text: str) -> str:
 def infer_impact_from_takeaway(takeaway: str, primary_asset: str) -> str | None:
     """Catch obvious contradictions between the conclusion and the first asset's direction."""
     aliases = ASSET_TEXT_ALIASES.get(primary_asset, (primary_asset,))
-    clauses = [clause for clause in re.split(r"[,，;；。!！?？\n]+", takeaway) if clause]
+    clauses = [clause for clause in _CLAUSE_SPLIT_RE.split(takeaway) if clause]
     matching = [
         clause
         for clause in clauses

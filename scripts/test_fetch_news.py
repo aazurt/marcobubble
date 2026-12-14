@@ -640,6 +640,10 @@ class NormalizeExplainedItemTest(unittest.TestCase):
             fn.strip_empty_takeaway_clauses("利率升至4.25%，美股短期下跌，后市继续关注"),
             "利率升至4.25%，美股短期下跌",
         )
+        self.assertEqual(
+            fn.strip_empty_takeaway_clauses("标普500目标8,700点，美股可能走强，后市继续关注"),
+            "标普500目标8,700点，美股可能走强",
+        )
 
     def test_strips_hallucinated_years_instead_of_publishing_them(self):
         item = fn.normalize_explained_item(
