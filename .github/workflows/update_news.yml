@@ -2,7 +2,9 @@ name: Update Breaking Financial News
 
 on:
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '8,53 0-23/3 * * *'
+    - cron: '38 1-23/3 * * *'
+    - cron: '23 2-23/3 * * *'
   workflow_dispatch:
 
 permissions:
