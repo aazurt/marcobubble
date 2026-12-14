@@ -2,6 +2,7 @@
 """Offline tests for the news engine: python -m unittest discover -s scripts"""
 
 import unittest
+from unittest import mock
 
 import fetch_news as fn
 
@@ -27,6 +28,19 @@ class NoiseFilterTest(unittest.TestCase):
     def test_real_macro_news_is_not_noise(self):
         self.assertFalse(
             fn.is_noise_entry("NY Fed plans $12.4 billion in reinvestment purchases")
+        )
+
+    def test_trading_reanalysis_titles_are_noise_but_event_news_is_not(self):
+        for title in [
+            "Gold comes under renewed pressure as Trump considers Iran action. What's next?",
+            "Bitcoin's recovery stalls as hawkish Fed limits the upside",
+            "Crude oil rebounds after Trump challenges de-escalation hopes",
+        ]:
+            self.assertTrue(fn.is_noise_entry(title), title)
+        self.assertFalse(
+            fn.is_noise_entry(
+                "UKMTO says tanker struck by projectile and set alight off Oman"
+            )
         )
 
 
@@ -91,6 +105,14 @@ class SelectionHelperTest(unittest.TestCase):
             "黄金",
         )
 
+    def test_priority_bodies_are_prefetched_before_selection(self):
+        priority = make_candidate("priority", "Federal Reserve issues FOMC statement", body="")
+        priority["priority"] = True
+        ordinary = make_candidate("ordinary", "Stocks rise 2 percent")
+        with mock.patch.object(fn, "ensure_article_body") as fetch_body:
+            fn.prefetch_priority_bodies([priority, ordinary])
+        fetch_body.assert_called_once_with(priority)
+
 
 class FactGroundingTest(unittest.TestCase):
     def setUp(self):
@@ -117,6 +139,11 @@ class FactGroundingTest(unittest.TestCase):
     def test_wrong_unit_conversions_are_rejected(self):
         for value in ["12.4亿美元", "10亿美元"]:
             self.assert_rejected(value)
+
+    def test_scaled_numbers_in_generated_prose_must_match_source(self):
+        self.assertTrue(fn.scaled_unit_claims_grounded("计划买入124亿美元国债", self.source))
+        self.assertFalse(fn.scaled_unit_claims_grounded("计划买入12.4亿美元国债", self.source))
+        self.assertFalse(fn.scaled_unit_claims_grounded("合计买入224亿美元国债", self.source))
 
     def test_calendar_parts_are_not_treated_as_data(self):
         self.assert_grounded("12月9日起加息到4.25%")
@@ -232,8 +259,59 @@ class NormalizeExplainedItemTest(unittest.TestCase):
             fn.infer_impact_from_takeaway("美元相对澳元更有吸引力，持有美元更划算", "美元"),
             "偏利好",
         )
+        self.assertEqual(
+            fn.infer_impact_from_takeaway("澳元可能走弱，持有美元或黄金更有利", "美元"),
+            "偏利好",
+        )
         self.assertEqual(fn.infer_impact_from_takeaway("美股短期承压", "美股"), "偏利空")
         self.assertIsNone(fn.infer_impact_from_takeaway("市场表现基本持平", "美股"))
+
+    def test_rejects_wrong_or_derived_unit_totals_in_generated_prose(self):
+        base_entry = {
+            "id": 1,
+            "what": "纽约联储计划进行124亿美元再投资购买和100亿美元储备管理购买。",
+            "facts": [
+                {"label": "再投资购买", "value": "124亿美元"},
+                {"label": "储备管理购买", "value": "100亿美元"},
+            ],
+            "logic": ["联储买入国债", "银行准备金增加", "美股获得支撑"],
+            "takeaway": "美股有小幅支撑",
+            "affected_assets": ["美股"],
+            "impact": "偏利好",
+        }
+        for bad_title in ["纽约联储计划买入22.4亿美元国债", "纽约联储计划买入224亿美元国债"]:
+            self.assertIsNone(
+                fn.normalize_explained_item({**base_entry, "title_zh": bad_title}, self.RAW),
+                bad_title,
+            )
+
+    def test_oil_news_prioritizes_crude_oil_and_drops_unrelated_assets(self):
+        raw = {
+            **self.RAW,
+            "title": "Crude oil rebounds after military action near Hormuz",
+            "body": "Brent crude oil rose about 1% to $85 a barrel after a tanker was struck near the Strait of Hormuz.",
+            "tag": "宏观",
+        }
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "油轮遇袭，布伦特油价涨约1%至85美元",
+                "what": "油轮在霍尔木兹海峡附近遇袭，布伦特原油涨约1%至85美元/桶。",
+                "facts": [
+                    {"label": "油价", "value": "85美元/桶"},
+                    {"label": "涨幅", "value": "约1%"},
+                ],
+                "logic": ["油轮遇袭", "供应风险上升", "油价涨至85美元"],
+                "takeaway": "油价上涨，原油短期更有吸引力",
+                "affected_assets": ["黄金", "美股", "比特币"],
+                "impact": "中性",
+            },
+            raw,
+        )
+        self.assertEqual(item["affected_assets"][0], "原油")
+        self.assertNotIn("黄金", item["affected_assets"])
+        self.assertNotIn("比特币", item["affected_assets"])
+        self.assertEqual(item["impact"], "偏利好")
 
 
 class CondenseBodyTest(unittest.TestCase):

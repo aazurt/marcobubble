@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.2-grounded-facts-8"
+ENGINE_VERSION = "v4.3-grounded-prose-assets"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -174,7 +174,7 @@ NO_ARTICLE_FETCH_HOSTS = (
 
 ALLOWED_IMPACTS = {"偏利好", "偏利空", "中性"}
 ALLOWED_TAGS = {"宏观", "美股", "A股港股", "日股", "黄金", "加密"}
-ALLOWED_ASSETS = ["美股", "A股", "港股", "日股", "黄金", "比特币", "美元", "美债"]
+ALLOWED_ASSETS = ["美股", "A股", "港股", "日股", "黄金", "比特币", "美元", "美债", "原油"]
 ASSET_ALIASES = {
     "加密": "比特币",
     "加密货币": "比特币",
@@ -191,6 +191,12 @@ ASSET_ALIASES = {
     "美元指数": "美元",
     "美国国债": "美债",
     "国债": "美债",
+    "oil": "原油",
+    "crude oil": "原油",
+    "brent": "原油",
+    "wti": "原油",
+    "石油": "原油",
+    "油价": "原油",
     "纳指": "美股",
     "标普500": "美股",
 }
@@ -209,8 +215,9 @@ ASSET_TEXT_ALIASES = {
     "比特币": ("比特币", "加密", "btc"),
     "美元": ("美元", "美金"),
     "美债": ("美债", "美国国债", "国债", "债券"),
+    "原油": ("原油", "油价", "石油"),
 }
-POSITIVE_IMPACT_PHRASES = ("更有吸引力", "更划算", "走强", "受益", "上涨", "走高", "上扬", "机会赚钱", "利好")
+POSITIVE_IMPACT_PHRASES = ("更有吸引力", "更有利", "更划算", "走强", "受益", "上涨", "走高", "上扬", "支撑", "机会赚钱", "利好")
 NEGATIVE_IMPACT_PHRASES = ("下跌", "走低", "走弱", "受压", "承压", "亏损", "利空", "流出")
 
 # Filter out bank personnel, individual enforcement actions, and routine admin notices
@@ -250,6 +257,19 @@ NOISE_KEYWORDS = [
     "index futures",
 ]
 NOISE_URL_PARTS = ["/education/", "/orders/", "/technical-analysis/", "/sponsored"]
+
+# Trading-desk reanalysis is not useful to the app's non-finance readers: it
+# revolves around entries, support/resistance and price targets rather than events.
+TRADING_ANALYSIS_TITLE_KEYWORDS = [
+    "what's next",
+    "what’s next",
+    "recovery stalls",
+    "comes under pressure",
+    "rebounds after",
+    "price prediction",
+    "price target",
+    "support and resistance",
+]
 
 BREAKING_KEYWORDS = [
     "federal reserve",
@@ -343,6 +363,7 @@ TAG_RULES: list[tuple[str, list[str]]] = [
 ASSET_RULES: list[tuple[str, list[str]]] = [
     ("美元", ["fed", "fomc", "rmp", "reserve management", "liquidity", "repo", "balance sheet", "dollar", "dxy", "greenback"]),
     ("美债", ["treasury", "bond", "yield", "10-year", "2-year"]),
+    ("原油", ["crude oil", "oil price", "brent", "wti", "opec", "oil"]),
     ("美股", ["s&p 500", "nasdaq", "dow", "wall street", "stocks", "equities", "nvidia"]),
     ("港股", ["china", "hang seng", "hong kong", "pboc", "alibaba", "tencent"]),
     ("日股", ["nikkei", "boj", "bank of japan", "yen", "japan"]),
@@ -372,8 +393,8 @@ SELECT_SYSTEM_PROMPT = """你是财经新闻主编，读者是完全不懂金融
 任务：挑出对普通人的钱（美股、A股/港股、日股、黄金、比特币、美元与利率）影响最大的 8 条，按重要性从高到低排序。
 规则：
 1. 优先选：央行利率决议与官员表态、美联储买债/缩表、通胀/就业/GDP 等重磅数据、关税与地缘冲突、大盘大涨大跌及其原因。
-2. priority=true 且数字具体的央行一手原文（尤其 NY Fed RMP / reserve management purchases）默认必选，除非与另一选条完全重复。
-3. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、例行市场展望/每日中间价/行情汇总、与金融无关的内容。
+2. priority=true 的央行一手原文（尤其 FOMC 决议、NY Fed RMP / reserve management purchases）默认必选，除非与另一选条完全重复；has_text=false 不代表正文不可得，正文会在解读阶段补抓。
+3. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、例行市场展望/每日中间价/行情汇总、围绕支撑阻力位和价格目标的技术分析/交易复盘、与金融无关的内容。
 4. 同一件事只留一条，优先留 has_text 为 true、has_numbers 为 true、数字更具体的那条。
 5. 尽量选满 8 条：重要性稍低但数字具体、确实会影响资产价格的新闻，可以用来补足。
 严格返回 JSON 对象：{"picks":[{"id":整数,"tag":"宏观"|"美股"|"A股港股"|"日股"|"黄金"|"加密","is_breaking":布尔}]}
@@ -388,16 +409,16 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 - facts：原文里的 2~4 个硬数据，每项 {"label":"指标名，≤10字","value":"数值+单位，≤14字"}
 - logic：2~3 步因果链的字符串数组，每步 ≤28字，按「原因 → 传导 → 结果」写，把上面的数字用进去
 - takeaway：一句话结论，≤26字，直说对普通人的钱（股票/黄金/比特币/存贷款）意味着什么
-- affected_assets：1~3 个受影响最大的资产，只能从 ["美股","A股","港股","日股","黄金","比特币","美元","美债"] 里选，影响最大的放第一个；必须和新闻主体直接相关，日本新闻优先日股，中国新闻优先A股/港股，黄金新闻优先黄金，不要为了凑满3个加入无关资产
+- affected_assets：1~3 个受影响最大的资产，只能从 ["美股","A股","港股","日股","黄金","比特币","美元","美债","原油"] 里选，影响最大的放第一个；必须和新闻主体直接相关，日本新闻优先日股，中国新闻优先A股/港股，黄金新闻优先黄金，原油/油价新闻优先原油，不要为了凑满3个加入无关资产
 - impact：这条新闻对 affected_assets 第一个资产是 "偏利好" | "偏利空" | "中性"
 
 铁律：
-1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元，$12.4 billion → 124亿美元，绝不能写成12.4亿美元），严禁编造、估算或凭记忆补充数字。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
+1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元，$12.4 billion → 124亿美元，绝不能写成12.4亿美元），严禁编造、估算、相加相减或凭记忆补充数字。原文分别给出 $12.4 billion 和 $10 billion 时，只能分别引用，不能把合计写成 $22.4 billion / 224亿美元。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
 2. 说人话：不用「鹰派、鸽派、流动性、估值、风险偏好、承压、提振」这类词；绕不开的术语用括号解释，如「加息（借钱变贵）」。
 3. 禁止空话：不写「值得关注」「保持谨慎」「或将影响」「不确定性上升」，要给出明确方向。
 4. text 为空时只根据 title 写：facts 只取 title 里的数字；title 里也没有数字时不要输出该条。不要假装读过正文。
 5. 自查 impact：它描述的是 affected_assets[0]。如果 takeaway 说该资产走强、受益、更有吸引力，impact 必须是偏利好；如果说下跌、受压、亏损，impact 必须是偏利空。
-6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；原文没说明原因时，就只写原文支持的传导链，不要编造。
+6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；每一步必须由原文明确支持，不得用宏观常识补完原文没说的因果（如“避险需求下降”“央行降息压力减小”）。原文没说明原因时，就只写原文支持的传导链，不要编造。
 
 示例（输入是一条美联储加息新闻时的输出）：
 {"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","黄金","比特币"],"impact":"偏利空"}]}
@@ -470,6 +491,9 @@ def strip_html(raw: str | None) -> str:
 def is_noise_entry(title: str, summary: str = "", url: str = "") -> bool:
     combined = f"{title} {summary}".lower()
     if any(kw in combined for kw in NOISE_KEYWORDS):
+        return True
+    lowered_title = title.lower()
+    if any(kw in lowered_title for kw in TRADING_ANALYSIS_TITLE_KEYWORDS):
         return True
     lowered_url = url.lower()
     return any(part in lowered_url for part in NOISE_URL_PARTS)
@@ -788,6 +812,13 @@ def select_candidates(
     return candidates
 
 
+def prefetch_priority_bodies(candidates: list[dict[str, Any]]) -> None:
+    """Fetch central-bank press pages before selection so their numbers are visible."""
+    for item in candidates:
+        if item.get("priority"):
+            ensure_article_body(item)
+
+
 def candidates_signature(candidates: list[dict[str, Any]]) -> str:
     joined = "|".join(sorted(item["key"] for item in candidates))
     return hashlib.sha1(joined.encode("utf-8")).hexdigest()[:16]
@@ -918,6 +949,28 @@ def is_fact_grounded(value: str, source_values: set[float]) -> bool:
         if not any(_round_num(c) in source_values for c in candidates):
             return False
     return has_numeric_data
+
+
+def scaled_unit_claims_grounded(text: str, source_values: set[float]) -> bool:
+    """Validate unit-scaled currency/quantity claims in generated prose.
+
+    Facts are checked number-by-number by is_fact_grounded. Titles, logic and
+    takeaways need a narrower check: a wrong billion -> 亿 conversion there is
+    just as misleading, but calendar years and percentages should not make the
+    whole item invalid.
+    """
+    for match in _FACT_NUM_RE.finditer(text.lower()):
+        unit = match.group(2)
+        if not unit or match.group(3):
+            continue
+        try:
+            number = float(match.group(1).replace(",", ""))
+        except ValueError:
+            return False
+        multiplier = _ZH_MULTIPLIERS.get(unit) or _EN_MULTIPLIERS.get(unit, 1)
+        if _round_num(number * multiplier) not in source_values:
+            return False
+    return True
 
 
 def _extract_json_block(text: str) -> Any:
@@ -1195,6 +1248,10 @@ def _clean_text(value: Any, max_chars: int) -> str:
     return text[:max_chars]
 
 
+def is_oil_market_text(text: str) -> bool:
+    return bool(re.search(r"\b(?:crude oil|oil price|brent|wti|opec|oil)\b", text.lower()))
+
+
 def _normalize_assets(raw_assets: Any, fallback_text: str, tag: str = "宏观") -> list[str]:
     if isinstance(raw_assets, str):
         raw_assets = re.split(r"[,，、]", raw_assets)
@@ -1206,13 +1263,23 @@ def _normalize_assets(raw_assets: Any, fallback_text: str, tag: str = "宏观") 
             model_assets.append(name)
 
     primary = TAG_PRIMARY_ASSET.get(tag)
+    if primary is None and is_oil_market_text(fallback_text):
+        primary = "原油"
     if primary == "日股" and not re.search(r"china|hong kong|pboc", fallback_text, flags=re.I):
         model_assets = [name for name in model_assets if name not in {"A股", "港股"}]
 
     inferred_assets = infer_affected_assets(fallback_text)
+    if primary == "原油":
+        # Oil is the subject. Secondary exposure is limited to broad transmission
+        # channels unless the source explicitly mentions another asset such as gold.
+        allowed_secondary = {"美股", "美元", "美债"} | set(inferred_assets)
+        model_assets = [
+            name for name in model_assets if name != primary and name in allowed_secondary
+        ]
+
     if not model_assets:
-        if primary and primary not in inferred_assets:
-            return ([primary] + inferred_assets)[:3]
+        if primary:
+            return ([primary] + [name for name in inferred_assets if name != primary])[:3]
         return inferred_assets[:3]
     if primary:
         model_assets = [name for name in model_assets if name != primary]
@@ -1223,11 +1290,17 @@ def _normalize_assets(raw_assets: Any, fallback_text: str, tag: str = "宏观") 
 def infer_impact_from_takeaway(takeaway: str, primary_asset: str) -> str | None:
     """Catch obvious contradictions between the conclusion and the first asset's direction."""
     aliases = ASSET_TEXT_ALIASES.get(primary_asset, (primary_asset,))
-    lowered = takeaway.lower()
-    if not any(alias.lower() in lowered for alias in aliases):
+    clauses = [clause for clause in re.split(r"[,，;；。.!！?？\n]+", takeaway) if clause]
+    matching = [
+        clause
+        for clause in clauses
+        if any(alias.lower() in clause.lower() for alias in aliases)
+    ]
+    if not matching:
         return None
-    positive = any(phrase in takeaway for phrase in POSITIVE_IMPACT_PHRASES)
-    negative = any(phrase in takeaway for phrase in NEGATIVE_IMPACT_PHRASES)
+    relevant = " ".join(matching).lower()
+    positive = any(phrase.lower() in relevant for phrase in POSITIVE_IMPACT_PHRASES)
+    negative = any(phrase.lower() in relevant for phrase in NEGATIVE_IMPACT_PHRASES)
     if positive == negative:
         return None
     return "偏利好" if positive else "偏利空"
@@ -1276,6 +1349,12 @@ def normalize_explained_item(
         print(f"WARN: dropping '{title_zh}': missing reasoning chain")
         return None
 
+    what = _clean_text(entry.get("what") or entry.get("summary_zh"), 90)
+    prose_text = " ".join([title_zh, what, takeaway, *logic])
+    if not scaled_unit_claims_grounded(prose_text, source_values):
+        print(f"WARN: dropping '{title_zh}': unverifiable scaled number in generated prose")
+        return None
+
     tag = raw.get("tag") if raw.get("tag") in ALLOWED_TAGS else "宏观"
     assets = _normalize_assets(entry.get("affected_assets"), source_text[:400], tag)
     impact = str(entry.get("impact") or "中性").strip()
@@ -1289,7 +1368,6 @@ def normalize_explained_item(
     if assets:
         impact = infer_impact_from_takeaway(takeaway, assets[0]) or impact
 
-    what = _clean_text(entry.get("what") or entry.get("summary_zh"), 90)
     return {
         "key": raw["key"],
         "title": title_zh,
@@ -1400,6 +1478,7 @@ def build_news_payload(
     """
     raw_items = collect_raw_items()
     candidates = select_candidates(raw_items)
+    prefetch_priority_bodies(candidates)
     signature = candidates_signature(candidates)
     api_key = os.environ.get("LLM_API_KEY", "").strip()
 
