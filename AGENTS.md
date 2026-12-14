@@ -13,8 +13,8 @@ The reader knows nothing about finance. Every screen must pass these checks:
 
 ## News engine (`scripts/fetch_news.py`)
 
-- Two LLM stages: `select_picks` (titles + hints -> up to 8 picks) then `explain_picks` (article text -> `title_zh / what / facts / logic / takeaway / impact / affected_assets`).
-- The model must only see and cite real article text. Facts whose numbers are not found in the source are dropped by `is_fact_grounded`; do not weaken this check to make more facts appear.
+- Two LLM stages: `select_picks` (titles + hints -> up to 8 initial picks) then `explain_picks` (article text -> `title_zh / what / facts / logic / takeaway / impact / affected_assets`). A fresh NY Fed RMP candidate is pinned, and numeric non-duplicate backups are explained when initial picks are missing or fail validation.
+- The model must only see and cite real article text. Facts whose numbers are not found in the source are dropped by `is_fact_grounded`; items with no verified facts or no reasoning chain are dropped by `normalize_explained_item`. Do not weaken these checks to make more items appear.
 - Groq free tier is 8K tokens/minute and 200K tokens/day per model. Request sizes (`*_CHARS`, `*_MAX_TOKENS`, `EXPLAIN_BATCH_SIZE`) are tuned to that; analyses are cached by item `key` in the previous `docs/news_data.enc`.
 - Keep the legacy fields `summary_zh` / `ai_verdict` in the payload: app versions <= 3.1 read them.
 - newyorkfed.org and CNBC return 403 to non-browser user agents.

@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4-grounded-facts"
+ENGINE_VERSION = "v4.1-grounded-facts-8"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -194,6 +194,24 @@ ASSET_ALIASES = {
     "纳指": "美股",
     "标普500": "美股",
 }
+TAG_PRIMARY_ASSET = {
+    "美股": "美股",
+    "日股": "日股",
+    "黄金": "黄金",
+    "加密": "比特币",
+}
+ASSET_TEXT_ALIASES = {
+    "美股": ("美股", "股市", "股票", "纳指", "标普"),
+    "A股": ("a股", "内地股市"),
+    "港股": ("港股", "香港股市", "恒生"),
+    "日股": ("日股", "日本股市", "日经"),
+    "黄金": ("黄金", "金价"),
+    "比特币": ("比特币", "加密", "btc"),
+    "美元": ("美元", "美金"),
+    "美债": ("美债", "美国国债", "国债", "债券"),
+}
+POSITIVE_IMPACT_PHRASES = ("更有吸引力", "更划算", "走强", "受益", "上涨", "走高", "上扬", "机会赚钱", "利好")
+NEGATIVE_IMPACT_PHRASES = ("下跌", "走低", "走弱", "受压", "承压", "亏损", "利空", "流出")
 
 # Filter out bank personnel, individual enforcement actions, and routine admin notices
 NOISE_KEYWORDS = [
@@ -222,6 +240,10 @@ NOISE_KEYWORDS = [
     "what are the main events",
     "market news wrap",
     "market news:",
+    "market outlook for the week",
+    "what happened in crypto today",
+    "pboc is expected to set",
+    "usd/cny reference rate",
     "technical analysis",
     "(nasdaq:",
     "(nyse:",
@@ -347,12 +369,13 @@ HEADERS = {
 
 SELECT_SYSTEM_PROMPT = """你是财经新闻主编，读者是完全不懂金融的普通投资者。
 你会收到最多 30 条英文财经新闻候选，每条含 id、title、src（来源）、time（北京时间）、has_text（是否拿到了正文）、hint（正文开头）。
-任务：挑出对普通人的钱（美股、A股/港股、日股、黄金、比特币、美元与利率）影响最大的 6~8 条，按重要性从高到低排序。
+任务：挑出对普通人的钱（美股、A股/港股、日股、黄金、比特币、美元与利率）影响最大的 8 条，按重要性从高到低排序。
 规则：
 1. 优先选：央行利率决议与官员表态、美联储买债/缩表、通胀/就业/GDP 等重磅数据、关税与地缘冲突、大盘大涨大跌及其原因。
-2. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、与金融无关的内容。
-3. 同一件事只留一条，优先留 has_text 为 true、数字更具体的那条。
-4. 宁缺毋滥：真正重要的不足 6 条就少选，不要凑数。
+2. priority=true 且数字具体的央行一手原文（尤其 NY Fed RMP / reserve management purchases）默认必选，除非与另一选条完全重复。
+3. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、例行市场展望/每日中间价/行情汇总、与金融无关的内容。
+4. 同一件事只留一条，优先留 has_text 为 true、has_numbers 为 true、数字更具体的那条。
+5. 尽量选满 8 条：重要性稍低但数字具体、确实会影响资产价格的新闻，可以用来补足。
 严格返回 JSON 对象：{"picks":[{"id":整数,"tag":"宏观"|"美股"|"A股港股"|"日股"|"黄金"|"加密","is_breaking":布尔}]}
 is_breaking 只给 24 小时内的重大突发（央行决议、重磅数据公布、市场剧烈波动）。只输出合法 JSON。"""
 
@@ -365,7 +388,7 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 - facts：原文里的 2~4 个硬数据，每项 {"label":"指标名，≤10字","value":"数值+单位，≤14字"}
 - logic：2~3 步因果链的字符串数组，每步 ≤28字，按「原因 → 传导 → 结果」写，把上面的数字用进去
 - takeaway：一句话结论，≤26字，直说对普通人的钱（股票/黄金/比特币/存贷款）意味着什么
-- affected_assets：1~3 个受影响最大的资产，只能从 ["美股","A股","港股","日股","黄金","比特币","美元","美债"] 里选，影响最大的放第一个
+- affected_assets：1~3 个受影响最大的资产，只能从 ["美股","A股","港股","日股","黄金","比特币","美元","美债"] 里选，影响最大的放第一个；必须和新闻主体直接相关，日本新闻优先日股，中国新闻优先A股/港股，黄金新闻优先黄金，不要为了凑满3个加入无关资产
 - impact：这条新闻对 affected_assets 第一个资产是 "偏利好" | "偏利空" | "中性"
 
 铁律：
@@ -373,6 +396,8 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 2. 说人话：不用「鹰派、鸽派、流动性、估值、风险偏好、承压、提振」这类词；绕不开的术语用括号解释，如「加息（借钱变贵）」。
 3. 禁止空话：不写「值得关注」「保持谨慎」「或将影响」「不确定性上升」，要给出明确方向。
 4. text 为空时只根据 title 写：facts 只取 title 里的数字；title 里也没有数字时不要输出该条。不要假装读过正文。
+5. 自查 impact：它描述的是 affected_assets[0]。如果 takeaway 说该资产走强、受益、更有吸引力，impact 必须是偏利好；如果说下跌、受压、亏损，impact 必须是偏利空。
+6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；原文没说明原因时，就只写原文支持的传导链，不要编造。
 
 示例（输入是一条美联储加息新闻时的输出）：
 {"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","黄金","比特币"],"impact":"偏利空"}]}
@@ -1036,7 +1061,9 @@ def select_picks(
             "title": item["title"][: 220 if item.get("priority") else 140],
             "src": item["source"][:30],
             "time": item["published_at"],
+            "priority": bool(item.get("priority")),
             "has_text": len(body) >= MIN_BODY_CHARS,
+            "has_numbers": bool(re.search(r"\d", f"{item['title']} {body}")),
             "hint": body[:110],
         }
         serialized = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
@@ -1082,21 +1109,125 @@ def select_picks(
     return picks or None
 
 
+def make_candidate_pick(item: dict[str, Any]) -> dict[str, Any]:
+    tag = item.get("tag") if item.get("tag") in ALLOWED_TAGS else "宏观"
+    return {**item, "tag": tag, "is_breaking": bool(item.get("is_breaking", False))}
+
+
+def ensure_primary_picks(
+    candidates: list[dict[str, Any]],
+    picks: list[dict[str, Any]],
+    limit: int = MAX_PICKS,
+) -> list[dict[str, Any]]:
+    """Keep the NY Fed RMP plan in the briefing whenever it is fresh."""
+    for item in candidates:
+        if item.get("feed") != "nyfed_rmp":
+            continue
+        if any(pick.get("key") == item.get("key") for pick in picks):
+            return picks
+        print("[select] pinned fresh NY Fed RMP candidate")
+        return [make_candidate_pick(item)] + picks[: max(0, limit - 1)]
+    return picks
+
+
+def headline_words(title: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]{4,}", title.lower()))
+
+
+def is_similar_headline(first: str, second: str) -> bool:
+    first_words = headline_words(first)
+    second_words = headline_words(second)
+    if not first_words or not second_words:
+        return False
+    overlap = len(first_words & second_words) / min(len(first_words), len(second_words))
+    return overlap >= 0.65
+
+
+def choose_backup_candidates(
+    candidates: list[dict[str, Any]],
+    picks: list[dict[str, Any]],
+    needed: int,
+    max_backups: int = 4,
+) -> list[dict[str, Any]]:
+    """Choose numeric, non-duplicate alternates when the first selection falls short."""
+    if needed <= 0:
+        return []
+    selected_keys = {pick.get("key") for pick in picks}
+    existing_titles = [str(pick.get("title") or "") for pick in picks]
+    backup_count = min(max_backups, max(1, needed * 2))
+    backups: list[dict[str, Any]] = []
+
+    for item in candidates:
+        if item.get("key") in selected_keys:
+            continue
+        title = str(item.get("title") or "")
+        combined = f"{title} {item.get('body') or item.get('summary') or ''}"
+        if not re.search(r"\d", combined):
+            continue
+        if any(is_similar_headline(title, existing) for existing in existing_titles):
+            continue
+        backups.append(make_candidate_pick(item))
+        existing_titles.append(title)
+        if len(backups) >= backup_count:
+            break
+    return backups
+
+
+def merge_valid_items(
+    picks: list[dict[str, Any]],
+    explained: dict[str, dict[str, Any]],
+    cache: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    valid: list[dict[str, Any]] = []
+    for pick in picks:
+        analysis = explained.get(pick["key"]) or cache.get(pick["key"])
+        if analysis is None:
+            continue
+        valid.append({**analysis, "tag": pick["tag"], "is_breaking": pick["is_breaking"]})
+    return valid
+
+
 def _clean_text(value: Any, max_chars: int) -> str:
     text = re.sub(r"\s+", " ", str(value or "")).strip()
     return text[:max_chars]
 
 
-def _normalize_assets(raw_assets: Any, fallback_text: str) -> list[str]:
+def _normalize_assets(raw_assets: Any, fallback_text: str, tag: str = "宏观") -> list[str]:
     if isinstance(raw_assets, str):
         raw_assets = re.split(r"[,，、]", raw_assets)
-    assets: list[str] = []
+    model_assets: list[str] = []
     for raw in raw_assets if isinstance(raw_assets, list) else []:
         name = str(raw).strip()
         name = ASSET_ALIASES.get(name.lower(), name)
-        if name in ALLOWED_ASSETS and name not in assets:
-            assets.append(name)
-    return assets[:3] or infer_affected_assets(fallback_text)[:3]
+        if name in ALLOWED_ASSETS and name not in model_assets:
+            model_assets.append(name)
+
+    primary = TAG_PRIMARY_ASSET.get(tag)
+    if primary == "日股" and not re.search(r"china|hong kong|pboc", fallback_text, flags=re.I):
+        model_assets = [name for name in model_assets if name not in {"A股", "港股"}]
+
+    inferred_assets = infer_affected_assets(fallback_text)
+    if not model_assets:
+        if primary and primary not in inferred_assets:
+            return ([primary] + inferred_assets)[:3]
+        return inferred_assets[:3]
+    if primary:
+        model_assets = [name for name in model_assets if name != primary]
+        return ([primary] + model_assets)[:3]
+    return model_assets[:3]
+
+
+def infer_impact_from_takeaway(takeaway: str, primary_asset: str) -> str | None:
+    """Catch obvious contradictions between the conclusion and the first asset's direction."""
+    aliases = ASSET_TEXT_ALIASES.get(primary_asset, (primary_asset,))
+    lowered = takeaway.lower()
+    if not any(alias.lower() in lowered for alias in aliases):
+        return None
+    positive = any(phrase in takeaway for phrase in POSITIVE_IMPACT_PHRASES)
+    negative = any(phrase in takeaway for phrase in NEGATIVE_IMPACT_PHRASES)
+    if positive == negative:
+        return None
+    return "偏利好" if positive else "偏利空"
 
 
 def normalize_explained_item(
@@ -1142,6 +1273,8 @@ def normalize_explained_item(
         print(f"WARN: dropping '{title_zh}': missing reasoning chain")
         return None
 
+    tag = raw.get("tag") if raw.get("tag") in ALLOWED_TAGS else "宏观"
+    assets = _normalize_assets(entry.get("affected_assets"), source_text[:400], tag)
     impact = str(entry.get("impact") or "中性").strip()
     if impact not in ALLOWED_IMPACTS:
         if "利好" in impact:
@@ -1150,6 +1283,8 @@ def normalize_explained_item(
             impact = "偏利空"
         else:
             impact = "中性"
+    if assets:
+        impact = infer_impact_from_takeaway(takeaway, assets[0]) or impact
 
     what = _clean_text(entry.get("what") or entry.get("summary_zh"), 90)
     return {
@@ -1164,9 +1299,9 @@ def normalize_explained_item(
         "summary_zh": what,
         "ai_verdict": "；".join(logic + [f"结论：{takeaway}"]),
         "impact": impact,
-        "affected_assets": _normalize_assets(entry.get("affected_assets"), source_text[:400]),
+        "affected_assets": assets,
         "is_breaking": bool(raw.get("is_breaking", False)),
-        "tag": raw.get("tag") if raw.get("tag") in ALLOWED_TAGS else "宏观",
+        "tag": tag,
         "source": raw["source"],
         "published_at": raw["published_at"],
         "ts": int(raw["ts"]),
@@ -1285,7 +1420,7 @@ def build_news_payload(
         return None
     else:
         print(f"LLM_API_KEY detected (len={len(api_key)}); running select -> explain pipeline...")
-        picks = select_picks(candidates, api_key) or []
+        picks = ensure_primary_picks(candidates, select_picks(candidates, api_key) or [], limit)
         cache = {
             item["key"]: item
             for item in (reusable or {}).get("items", [])
@@ -1297,11 +1432,14 @@ def build_news_payload(
             f"{len(to_explain)} need a new one"
         )
         explained = explain_picks(to_explain, api_key) if to_explain else {}
-        for pick in picks:
-            analysis = explained.get(pick["key"]) or cache.get(pick["key"])
-            if analysis is None:
-                continue
-            ai_items.append({**analysis, "tag": pick["tag"], "is_breaking": pick["is_breaking"]})
+        ai_items = merge_valid_items(picks, explained, cache)
+
+        missing = limit - len(ai_items)
+        backups = choose_backup_candidates(candidates, picks, missing)
+        if backups:
+            print(f"{missing} valid item(s) missing; trying {len(backups)} backup candidate(s)")
+            backup_explained = explain_picks(backups, api_key)
+            ai_items.extend(merge_valid_items(backups, backup_explained, cache)[:missing])
 
     if ai_items:
         final_items = ai_items[:limit]

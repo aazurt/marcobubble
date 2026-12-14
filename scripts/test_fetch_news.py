@@ -14,6 +14,67 @@ FOMC_TEXT = (
 )
 
 
+class NoiseFilterTest(unittest.TestCase):
+    def test_routine_reference_rates_and_roundups_are_noise(self):
+        self.assertTrue(
+            fn.is_noise_entry(
+                "PBOC is expected to set the USD/CNY reference rate at 6.6842 – Reuters estimate"
+            )
+        )
+        self.assertTrue(fn.is_noise_entry("Market outlook for the week of 14th-18th December"))
+        self.assertTrue(fn.is_noise_entry("Here’s what happened in crypto today"))
+
+    def test_real_macro_news_is_not_noise(self):
+        self.assertFalse(
+            fn.is_noise_entry("NY Fed plans $12.4 billion in reinvestment purchases")
+        )
+
+
+def make_candidate(key, title, body="Body with 1 number", feed="feed", tag="宏观"):
+    return {
+        "key": key,
+        "feed": feed,
+        "title": title,
+        "body": body,
+        "summary": body[:120],
+        "tag": tag,
+        "is_breaking": False,
+    }
+
+
+class SelectionHelperTest(unittest.TestCase):
+    def test_fresh_nyfed_rmp_is_pinned_without_exceeding_limit(self):
+        nyfed = make_candidate(
+            "nyfed",
+            "NY Fed Restarts RMP: $12.4 billion in reinvestment purchases",
+            feed="nyfed_rmp",
+        )
+        picks = [make_candidate(f"p{i}", f"Pick number {i}") for i in range(8)]
+        result = fn.ensure_primary_picks([nyfed] + picks, picks, limit=8)
+        self.assertEqual(len(result), 8)
+        self.assertEqual(result[0]["key"], "nyfed")
+        self.assertEqual(len({pick["key"] for pick in result}), 8)
+
+    def test_backup_candidates_skip_selected_no_number_and_duplicates(self):
+        selected = make_candidate(
+            "selected",
+            "Gold falls below 3500 as dollar rises sharply",
+        )
+        duplicate = make_candidate(
+            "duplicate",
+            "Gold falls below 3500 as dollar rises sharply again",
+        )
+        no_number = make_candidate("no-number", "Central bankers strike cautious tone", body="No digits here")
+        backup_one = make_candidate("backup-one", "Bitcoin ETFs draw 571 million in weekly inflows")
+        backup_two = make_candidate("backup-two", "Nikkei jumps 2 percent on chip rebound")
+        backups = fn.choose_backup_candidates(
+            [selected, duplicate, no_number, backup_one, backup_two],
+            [selected],
+            needed=1,
+        )
+        self.assertEqual([item["key"] for item in backups], ["backup-one", "backup-two"])
+
+
 class FactGroundingTest(unittest.TestCase):
     def setUp(self):
         self.source = fn.source_number_set(FOMC_TEXT)
@@ -121,6 +182,37 @@ class NormalizeExplainedItemTest(unittest.TestCase):
         source = fn.source_number_set(FOMC_TEXT)
         self.assertFalse(fn.is_fact_grounded("12月9日", source))
         self.assertTrue(fn.is_fact_grounded("12月9日起加息到4.25%", source))
+
+    def test_japan_news_prioritizes_japanese_equities(self):
+        raw = {
+            **self.RAW,
+            "title": "Japan firms trim inflation view to 2.5% as manufacturers' mood hits a high",
+            "body": "Japan firms trimmed inflation expectations to 2.5% while large manufacturers reported stronger confidence.",
+            "tag": "日股",
+        }
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "日本企业通胀预期2.5%",
+                "what": "日本企业通胀预期降至2.5%。",
+                "facts": [{"label": "通胀预期", "value": "2.5%"}],
+                "logic": ["成本压力缓和", "企业信心改善", "日股受益"],
+                "takeaway": "日股有望走高",
+                "affected_assets": ["A股", "美股"],
+                "impact": "偏利好",
+            },
+            raw,
+        )
+        self.assertEqual(item["affected_assets"][0], "日股")
+        self.assertNotIn("A股", item["affected_assets"])
+
+    def test_takeaway_direction_corrects_obvious_impact_contradictions(self):
+        self.assertEqual(
+            fn.infer_impact_from_takeaway("美元相对澳元更有吸引力，持有美元更划算", "美元"),
+            "偏利好",
+        )
+        self.assertEqual(fn.infer_impact_from_takeaway("美股短期承压", "美股"), "偏利空")
+        self.assertIsNone(fn.infer_impact_from_takeaway("市场表现基本持平", "美股"))
 
 
 class CondenseBodyTest(unittest.TestCase):
