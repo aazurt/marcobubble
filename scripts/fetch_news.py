@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Breaking Financial News Intelligence Engine for MacroBubble v3.2
+Breaking Financial News Intelligence Engine for marcobubble v3.2
 Pulls English primary macro/central-bank/market sources together with their
 article text (RSS full text or best-effort page fetch), then runs a two-stage
 OpenAI-compatible LLM pipeline (Groq by default):
@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.5-grounded-date-facts"
+ENGINE_VERSION = "v4.6-grounded-assets"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -52,6 +52,8 @@ GROQ_FALLBACK_MODELS = [
 # so every request below is sized to stay under that with headroom.
 MAX_AI_CANDIDATES = 30
 MAX_PICKS = 8
+SELECT_BACKUP_PICKS = 4
+SELECT_TOTAL_PICKS = MAX_PICKS + SELECT_BACKUP_PICKS
 SELECT_INPUT_CHARS = 9_500
 SELECT_MAX_TOKENS = 1_500
 EXPLAIN_BATCH_SIZE = 4
@@ -174,7 +176,11 @@ NO_ARTICLE_FETCH_HOSTS = (
 
 ALLOWED_IMPACTS = {"偏利好", "偏利空", "中性"}
 ALLOWED_TAGS = {"宏观", "美股", "A股港股", "日股", "黄金", "加密"}
-ALLOWED_ASSETS = ["美股", "A股", "港股", "日股", "黄金", "比特币", "美元", "美债", "原油"]
+ALLOWED_ASSETS = [
+    "美股", "A股", "港股", "日股", "澳股", "欧股", "印度股市",
+    "黄金", "比特币", "美元", "日元", "澳元", "欧元", "英镑", "印度卢比",
+    "美债", "原油",
+]
 ASSET_ALIASES = {
     "加密": "比特币",
     "加密货币": "比特币",
@@ -185,8 +191,20 @@ ASSET_ALIASES = {
     "中概/港股": "港股",
     "a股港股": "A股",
     "a股/港股": "A股",
-    "日元": "日股",
     "日股/日元": "日股",
+    "日本股市": "日股",
+    "日经": "日股",
+    "澳币": "澳元",
+    "aud": "澳元",
+    "澳大利亚元": "澳元",
+    "jpy": "日元",
+    "yen": "日元",
+    "rupee": "印度卢比",
+    "inr": "印度卢比",
+    "澳洲股市": "澳股",
+    "澳大利亚股市": "澳股",
+    "印度股票": "印度股市",
+    "卢比": "印度卢比",
     "美元流动性": "美元",
     "美元指数": "美元",
     "美国国债": "美债",
@@ -211,9 +229,17 @@ ASSET_TEXT_ALIASES = {
     "A股": ("a股", "内地股市"),
     "港股": ("港股", "香港股市", "恒生"),
     "日股": ("日股", "日本股市", "日经"),
+    "澳股": ("澳股", "澳洲股市", "澳大利亚股市"),
+    "欧股": ("欧股", "欧洲股市"),
+    "印度股市": ("印度股市", "印度股票"),
     "黄金": ("黄金", "金价"),
     "比特币": ("比特币", "加密", "btc"),
     "美元": ("美元", "美金"),
+    "日元": ("日元",),
+    "澳元": ("澳元", "澳币"),
+    "欧元": ("欧元",),
+    "英镑": ("英镑",),
+    "印度卢比": ("印度卢比", "卢比"),
     "美债": ("美债", "美国国债", "国债", "债券"),
     "原油": ("原油", "油价", "石油"),
 }
@@ -255,6 +281,7 @@ NOISE_KEYWORDS = [
     "(nasdaq:",
     "(nyse:",
     "index futures",
+    "release economic projections",
 ]
 NOISE_URL_PARTS = ["/education/", "/orders/", "/technical-analysis/", "/sponsored"]
 
@@ -269,6 +296,20 @@ TRADING_ANALYSIS_TITLE_KEYWORDS = [
     "price prediction",
     "price target",
     "support and resistance",
+    "reverse the downtrend",
+]
+TRADING_ANALYSIS_BODY_MARKERS = [
+    "on the daily chart",
+    "daily chart",
+    "4 hour chart",
+    "1 hour chart",
+    "support zone",
+    "resistance next",
+    "defined risk",
+    "trendline",
+    "average daily range",
+    "position for a rally",
+    "pile in for a drop",
 ]
 
 BREAKING_KEYWORDS = [
@@ -316,6 +357,26 @@ PRIORITY_KEYWORDS = [
 
 TAG_RULES: list[tuple[str, list[str]]] = [
     (
+        "加密",
+        ["bitcoin", "btc", "crypto", "ethereum", "eth", "stablecoin", "coinbase", "etf"],
+    ),
+    (
+        "黄金",
+        ["gold", "bullion", "silver", "precious metal"],
+    ),
+    (
+        "日股",
+        ["nikkei", "topix", "bank of japan", "boj", "yen", "japan"],
+    ),
+    (
+        "A股港股",
+        ["china", "chinese", "hong kong", "hang seng", "csi 300", "pboc", "alibaba", "tencent"],
+    ),
+    (
+        "美股",
+        ["s&p 500", "nasdaq", "dow jones", "wall street", "nvidia", "apple", "microsoft", "tesla", "u.s. stocks", "us stocks", "american stocks"],
+    ),
+    (
         "宏观",
         [
             "federal reserve",
@@ -338,37 +399,44 @@ TAG_RULES: list[tuple[str, list[str]]] = [
             "interest rate",
         ],
     ),
-    (
-        "加密",
-        ["bitcoin", "btc", "crypto", "ethereum", "eth", "stablecoin", "coinbase", "etf"],
-    ),
-    (
-        "黄金",
-        ["gold", "bullion", "silver", "precious metal"],
-    ),
-    (
-        "日股",
-        ["nikkei", "topix", "bank of japan", "boj", "yen", "japan"],
-    ),
-    (
-        "A股港股",
-        ["china", "chinese", "hong kong", "hang seng", "csi 300", "pboc", "alibaba", "tencent"],
-    ),
-    (
-        "美股",
-        ["s&p 500", "nasdaq", "dow jones", "wall street", "nvidia", "apple", "microsoft", "tesla", "stocks"],
-    ),
 ]
 
 ASSET_RULES: list[tuple[str, list[str]]] = [
-    ("美元", ["fed", "fomc", "rmp", "reserve management", "liquidity", "repo", "balance sheet", "dollar", "dxy", "greenback"]),
-    ("美债", ["treasury", "bond", "yield", "10-year", "2-year"]),
-    ("原油", ["crude oil", "oil price", "brent", "wti", "opec", "oil"]),
-    ("美股", ["s&p 500", "nasdaq", "dow", "wall street", "stocks", "equities", "nvidia"]),
-    ("港股", ["china", "hang seng", "hong kong", "pboc", "alibaba", "tencent"]),
-    ("日股", ["nikkei", "boj", "bank of japan", "yen", "japan"]),
-    ("黄金", ["gold", "bullion", "precious metal"]),
-    ("比特币", ["bitcoin", "btc", "crypto", "ethereum"]),
+    ("澳元", ["australian dollar", "aussie", "aud/usd", "澳元", "澳币"]),
+    ("澳股", ["australian shares", "australian stocks", "asx 200", "澳股", "澳洲股市", "澳大利亚股市"]),
+    ("日元", ["yen", "usd/jpy", "jpy", "日元"]),
+    ("日股", ["nikkei", "topix", "japanese stocks", "japanese shares", "japan stocks", "日股", "日本股市", "日经"]),
+    ("印度卢比", ["rupee", "印度卢比", "卢比"]),
+    ("印度股市", ["sensex", "nifty", "indian stocks", "indian shares", "印度股市", "印度股票"]),
+    ("欧元", ["euro", "eur/usd", "ecb", "european central bank", "欧元"]),
+    ("欧股", ["european stocks", "european shares", "stoxx", "欧股", "欧洲股市"]),
+    ("英镑", ["sterling", "pound", "gbp/usd", "bank of england", "英镑"]),
+    ("美元", ["fed", "fomc", "rmp", "reserve management", "liquidity", "repo", "balance sheet", "dollar", "dxy", "greenback", "美元", "美金"]),
+    ("美债", ["treasury", "bond", "yield", "10-year", "2-year", "美债", "美国国债"]),
+    ("原油", ["crude oil", "oil price", "brent", "wti", "opec", "oil", "原油", "油价", "石油"]),
+    ("美股", ["s&p 500", "nasdaq", "dow jones", "wall street", "u.s. stocks", "us stocks", "american stocks", "nvidia", "美股", "纳指", "标普"]),
+    ("港股", ["hang seng", "hong kong stocks", "hong kong shares", "港股", "香港股市", "恒生"]),
+    ("A股", ["china stocks", "chinese stocks", "china shares", "chinese shares", "csi 300", "a股", "内地股市"]),
+    ("黄金", ["gold", "bullion", "precious metal", "黄金", "金价"]),
+    ("比特币", ["bitcoin", "btc", "crypto", "ethereum", "比特币", "加密"]),
+]
+REGIONAL_ASSET_GROUPS = {
+    "澳元": {"澳元", "澳股"},
+    "澳股": {"澳元", "澳股"},
+    "日元": {"日元", "日股"},
+    "日股": {"日元", "日股"},
+    "印度卢比": {"印度卢比", "印度股市"},
+    "印度股市": {"印度卢比", "印度股市"},
+    "欧元": {"欧元", "欧股"},
+    "欧股": {"欧元", "欧股"},
+    "英镑": {"英镑"},
+}
+REGIONAL_DEFAULTS: list[tuple[str, list[str]]] = [
+    (r"\baustralia\b|\baustralian\b|\brba\b|reserve bank of australia", ["澳元", "澳股"]),
+    (r"\bjapan\b|\bjapanese\b|\bboj\b|bank of japan", ["日股", "日元"]),
+    (r"\bindia\b|\bindian\b|\brbi\b|reserve bank of india", ["印度股市", "印度卢比"]),
+    (r"\beurozone\b|\becb\b|european central bank", ["欧元", "欧股"]),
+    (r"\bbritain\b|\buk\b|bank of england|\bboe\b", ["英镑"]),
 ]
 
 # newyorkfed.org and CNBC reject non-browser agents with HTTP 403, so try a browser UA first
@@ -390,13 +458,13 @@ HEADERS = {
 
 SELECT_SYSTEM_PROMPT = """你是财经新闻主编，读者是完全不懂金融的普通投资者。
 你会收到最多 30 条英文财经新闻候选，每条含 id、title、src（来源）、time（北京时间）、has_text（是否拿到了正文）、hint（正文开头）。
-任务：挑出对普通人的钱（美股、A股/港股、日股、黄金、比特币、美元与利率）影响最大的 8 条，按重要性从高到低排序。
+任务：挑出对普通人的钱（美股、A股/港股、日股、黄金、比特币、美元、原油与利率）影响最大的 12 条，按重要性从高到低排序；前 8 条是主简报，后 4 条是备用替补。
 规则：
 1. 优先选：央行利率决议与官员表态、美联储买债/缩表、通胀/就业/GDP 等重磅数据、关税与地缘冲突、大盘大涨大跌及其原因。
 2. priority=true 的央行一手原文（尤其 FOMC 决议、NY Fed RMP / reserve management purchases）默认必选，除非与另一选条完全重复；has_text=false 不代表正文不可得，正文会在解读阶段补抓。
 3. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、例行市场展望/每日中间价/行情汇总、围绕支撑阻力位和价格目标的技术分析/交易复盘、与金融无关的内容。
 4. 同一件事只留一条，优先留 has_text 为 true、has_numbers 为 true、数字更具体的那条。
-5. 尽量选满 8 条：重要性稍低但数字具体、确实会影响资产价格的新闻，可以用来补足。
+5. 尽量选满 12 条：重要性稍低但数字具体、确实会影响资产价格的新闻，可以排在后 4 条作为替补。
 严格返回 JSON 对象：{"picks":[{"id":整数,"tag":"宏观"|"美股"|"A股港股"|"日股"|"黄金"|"加密","is_breaking":布尔}]}
 is_breaking 只给 24 小时内的重大突发（央行决议、重磅数据公布、市场剧烈波动）。只输出合法 JSON。"""
 
@@ -409,7 +477,7 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 - facts：原文里的 2~4 个硬数据，每项 {"label":"指标名，≤10字","value":"数值+单位，≤14字"}
 - logic：2~3 步因果链的字符串数组，每步 ≤28字，按「原因 → 传导 → 结果」写，把上面的数字用进去
 - takeaway：一句话结论，≤26字，直说对普通人的钱（股票/黄金/比特币/存贷款）意味着什么
-- affected_assets：1~3 个受影响最大的资产，只能从 ["美股","A股","港股","日股","黄金","比特币","美元","美债","原油"] 里选，影响最大的放第一个；必须和新闻主体直接相关，日本新闻优先日股，中国新闻优先A股/港股，黄金新闻优先黄金，原油/油价新闻优先原油，不要为了凑满3个加入无关资产
+- affected_assets：1~3 个受影响最大的资产，只能从 ["美股","A股","港股","日股","澳股","欧股","印度股市","黄金","比特币","美元","日元","澳元","欧元","英镑","印度卢比","美债","原油"] 里选，影响最大的放第一个；必须和新闻主体直接相关，日本新闻优先日股/日元，澳洲央行新闻优先澳元/澳股，印度新闻优先印度股市/印度卢比，中国新闻优先A股/港股，黄金新闻优先黄金，原油/油价新闻优先原油，不要为了凑满3个加入无关资产，更不要把非美国新闻硬贴成美股
 - impact：这条新闻对 affected_assets 第一个资产是 "偏利好" | "偏利空" | "中性"
 
 铁律：
@@ -421,7 +489,7 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；每一步必须由原文明确支持，不得用宏观常识补完原文没说的因果（如“避险需求下降”“央行降息压力减小”）。原文没说明原因时，就只写原文支持的传导链，不要编造。
 
 示例（输入是一条美联储加息新闻时的输出）：
-{"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","黄金","比特币"],"impact":"偏利空"}]}
+{"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","美债","美元"],"impact":"偏利空"}]}
 只输出合法 JSON。"""
 
 _NUM = r"\d[\d,]*(?:\.\d+)?"
@@ -490,12 +558,21 @@ def strip_html(raw: str | None) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def is_trading_analysis_text(text: str) -> bool:
+    lowered = text.lower()
+    marker_hits = sum(1 for marker in TRADING_ANALYSIS_BODY_MARKERS if marker in lowered)
+    return marker_hits >= 2
+
+
 def is_noise_entry(title: str, summary: str = "", url: str = "") -> bool:
     combined = f"{title} {summary}".lower()
-    if any(kw in combined for kw in NOISE_KEYWORDS):
+    compacted = re.sub(r"\s*/\s*", "/", combined)
+    if any(kw in combined or kw in compacted for kw in NOISE_KEYWORDS):
         return True
     lowered_title = title.lower()
     if any(kw in lowered_title for kw in TRADING_ANALYSIS_TITLE_KEYWORDS):
+        return True
+    if is_trading_analysis_text(combined):
         return True
     lowered_url = url.lower()
     return any(part in lowered_url for part in NOISE_URL_PARTS)
@@ -509,15 +586,66 @@ def classify_tag(text: str) -> str:
     return "宏观"
 
 
+def keyword_in_text(keyword: str, lowered_text: str) -> bool:
+    if re.fullmatch(r"[a-z0-9 .&/'-]+", keyword):
+        return bool(
+            re.search(
+                rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])",
+                lowered_text,
+            )
+        )
+    return keyword in lowered_text
+
+
 def infer_affected_assets(text: str) -> list[str]:
     lowered = text.lower()
     matched: list[str] = []
     for asset, keywords in ASSET_RULES:
-        if any(kw in lowered for kw in keywords):
+        if any(keyword_in_text(kw, lowered) for kw in keywords):
             matched.append(asset)
         if len(matched) >= 3:
             break
     return matched or ["美股"]
+
+
+def infer_regional_assets(text: str) -> list[str]:
+    """Infer the domestic assets for clearly regional macro stories."""
+    lowered = text.lower()
+    matched: list[str] = []
+    for pattern, defaults in REGIONAL_DEFAULTS:
+        if re.search(pattern, lowered):
+            for asset in defaults:
+                if asset not in matched:
+                    matched.append(asset)
+
+    # If the article/generated conclusion explicitly names a regional market,
+    # use the order of those mentions while keeping the country defaults as fallback.
+    explicit: list[tuple[int, str]] = []
+    regional_names = {asset for group in REGIONAL_ASSET_GROUPS.values() for asset in group}
+    for asset, keywords in ASSET_RULES:
+        if asset not in regional_names:
+            continue
+        positions = [
+            lowered.find(kw)
+            for kw in keywords
+            if keyword_in_text(kw, lowered)
+        ]
+        positions = [pos for pos in positions if pos >= 0]
+        if positions:
+            explicit.append((min(positions), asset))
+    ordered = [asset for _pos, asset in sorted(explicit)]
+    for asset in matched:
+        if asset not in ordered:
+            ordered.append(asset)
+    return ordered
+
+
+def asset_explicitly_supported(asset: str, text: str) -> bool:
+    lowered = text.lower()
+    for rule_asset, keywords in ASSET_RULES:
+        if rule_asset == asset:
+            return any(keyword_in_text(kw, lowered) for kw in keywords)
+    return False
 
 
 def is_breaking_text(text: str) -> bool:
@@ -716,7 +844,7 @@ def fetch_rss_items(
         body = body[:MAX_BODY_CHARS]
         summary = body[:200]
 
-        if is_noise_entry(title, summary, link):
+        if is_noise_entry(title, body, link):
             continue
 
         ts, display_time = parse_pub_date(pub_date)
@@ -1062,7 +1190,6 @@ def strip_ungrounded_year_claims(text: str, source_values: set[float]) -> str:
         return match.group(0) if _round_num(year) in source_values else ""
 
     cleaned = re.sub(r"(?<!\d)(20\d{2})年", replace, text)
-    cleaned = re.sub(r"(?<!\d)(20\d{2})(?!\d)", replace, cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
@@ -1277,7 +1404,7 @@ def select_picks(
         if tag not in ALLOWED_TAGS:
             tag = raw_ref.get("tag") if raw_ref.get("tag") in ALLOWED_TAGS else "宏观"
         picks.append({**raw_ref, "tag": tag, "is_breaking": bool(entry.get("is_breaking", False))})
-        if len(picks) >= MAX_PICKS:
+        if len(picks) >= SELECT_TOTAL_PICKS:
             break
 
     print(f"[select] LLM picked {len(picks)} of {len(id_to_raw)} candidates")
@@ -1303,6 +1430,26 @@ def ensure_primary_picks(
         print("[select] pinned fresh NY Fed RMP candidate")
         return [make_candidate_pick(item)] + picks[: max(0, limit - 1)]
     return picks
+
+
+def split_primary_and_backup_picks(
+    selected: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    limit: int = MAX_PICKS,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split ranked selections into the main briefing and editor-approved alternates."""
+    primary_input = selected[:limit]
+    primary = ensure_primary_picks(candidates, primary_input, limit)
+    primary_keys = {item.get("key") for item in primary}
+    backup_pool: list[dict[str, Any]] = []
+    seen_backup_keys: set[str] = set()
+    for item in primary_input + selected[limit:]:
+        key = item.get("key")
+        if key in primary_keys or key in seen_backup_keys:
+            continue
+        seen_backup_keys.add(key)
+        backup_pool.append(item)
+    return primary, backup_pool
 
 
 def headline_words(title: str) -> set[str]:
@@ -1372,7 +1519,12 @@ def is_oil_market_text(text: str) -> bool:
     return bool(re.search(r"\b(?:crude oil|oil price|brent|wti|opec|oil)\b", text.lower()))
 
 
-def _normalize_assets(raw_assets: Any, fallback_text: str, tag: str = "宏观") -> list[str]:
+def _normalize_assets(
+    raw_assets: Any,
+    fallback_text: str,
+    tag: str = "宏观",
+    generated_text: str = "",
+) -> list[str]:
     if isinstance(raw_assets, str):
         raw_assets = re.split(r"[,，、]", raw_assets)
     model_assets: list[str] = []
@@ -1382,19 +1534,47 @@ def _normalize_assets(raw_assets: Any, fallback_text: str, tag: str = "宏观") 
         if name in ALLOWED_ASSETS and name not in model_assets:
             model_assets.append(name)
 
+    regional_assets = infer_regional_assets(f"{generated_text} {fallback_text}")
     primary = TAG_PRIMARY_ASSET.get(tag)
     if primary is None and is_oil_market_text(fallback_text):
         primary = "原油"
+    if primary is None and regional_assets:
+        primary = regional_assets[0]
     if primary == "日股" and not re.search(r"china|hong kong|pboc", fallback_text, flags=re.I):
         model_assets = [name for name in model_assets if name not in {"A股", "港股"}]
 
     inferred_assets = infer_affected_assets(fallback_text)
+    inferred_assets = regional_assets + [
+        name for name in inferred_assets if name not in regional_assets
+    ]
+    for asset in regional_assets:
+        if asset not in model_assets:
+            model_assets.append(asset)
+
     if primary == "原油":
         # Oil is the subject. Secondary exposure is limited to broad transmission
         # channels unless the source explicitly mentions another asset such as gold.
         allowed_secondary = {"美股", "美元", "美债"} | set(inferred_assets)
         model_assets = [
             name for name in model_assets if name != primary and name in allowed_secondary
+        ]
+    elif primary in REGIONAL_ASSET_GROUPS:
+        # A regional central-bank/market story should not be relabeled as a US
+        # asset merely because "stocks" or "rates" appear in the article. Keep
+        # same-country markets plus foreign assets that are explicitly discussed.
+        same_region = set(REGIONAL_ASSET_GROUPS[primary])
+        allowed_secondary = set(same_region)
+        for asset in set(model_assets) | set(inferred_assets):
+            if asset_explicitly_supported(asset, fallback_text):
+                allowed_secondary.add(asset)
+        filtered = [
+            name for name in model_assets if name != primary and name in allowed_secondary
+        ]
+        regional_secondaries = [
+            name for name in regional_assets if name != primary and name in filtered
+        ]
+        model_assets = regional_secondaries + [
+            name for name in filtered if name not in regional_secondaries
         ]
 
     if not model_assets:
@@ -1424,6 +1604,108 @@ def infer_impact_from_takeaway(takeaway: str, primary_asset: str) -> str | None:
     if positive == negative:
         return None
     return "偏利好" if positive else "偏利空"
+
+
+def central_bank_direction_conflict(source_text: str, generated_text: str) -> bool:
+    """Catch a generated hike/cut reversal when the source policy direction is unambiguous."""
+    source = source_text.lower()
+    action_pattern = r"\b(?:raise|raised|hike|hiked|increase|increased)\b[^.]{0,100}\b(?:target range|federal funds rate|interest rate|cash rate|policy rate)\b"
+    cut_pattern = r"\b(?:lower|lowered|cut|reduce|reduced)\b[^.]{0,100}\b(?:target range|federal funds rate|interest rate|cash rate|policy rate)\b"
+    source_hike = bool(re.search(action_pattern, source))
+    source_cut = bool(re.search(cut_pattern, source))
+    if source_hike == source_cut:
+        return False
+    generated_hike = bool(re.search(r"加息|上调利率|提高利率|利率上调", generated_text))
+    generated_cut = bool(re.search(r"降息|下调利率|降低利率|利率下调", generated_text))
+    if source_hike:
+        return generated_cut and not generated_hike
+    return generated_hike and not generated_cut
+
+
+def _parse_usd_amount_zh(match: re.Match[str] | None) -> str | None:
+    if match is None:
+        return None
+    try:
+        number = float(match.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    scaled = number * _EN_MULTIPLIERS[match.group(2).lower()]
+    return f"{_format_zh_quantity(scaled)}美元"
+
+
+def _format_us_date_zh(date_text: str) -> str:
+    month, day, year = (int(part) for part in date_text.split("/"))
+    return f"{year}年{month}月{day}日"
+
+
+def build_nyfed_rmp_analysis(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Build the structured NY Fed operating-plan item without LLM unit conversion."""
+    if raw.get("feed") != "nyfed_rmp":
+        return None
+    body = raw.get("body") or ""
+    current_plan = body.split(" Previous period", 1)[0]
+    reinvest_match = re.search(
+        r"\$?([\d,.]+)\s+(trillion|billion|million|thousand)\s+in reinvestment purchases",
+        current_plan,
+        flags=re.I,
+    )
+    rmp_match = re.search(
+        r"\$?([\d,.]+)\s+(trillion|billion|million|thousand)\s+in reserve management purchases",
+        current_plan,
+        flags=re.I,
+    )
+    reinvest = _parse_usd_amount_zh(reinvest_match)
+    rmp = _parse_usd_amount_zh(rmp_match)
+    if reinvest is None and rmp is None:
+        return None
+
+    period_match = re.search(r"operating plan for ([^:]+):", body, flags=re.I)
+    period_zh = ""
+    if period_match:
+        date_parts = re.findall(r"\d{1,2}/\d{1,2}/\d{4}", period_match.group(1))
+        if len(date_parts) == 2:
+            period_zh = f"在{_format_us_date_zh(date_parts[0])}至{_format_us_date_zh(date_parts[1])}"
+
+    facts: list[dict[str, str]] = []
+    parts: list[str] = []
+    if reinvest:
+        facts.append({"label": "再投资购买", "value": reinvest})
+        parts.append(f"买入{reinvest}再投资国债")
+    if rmp:
+        facts.append({"label": "储备管理购买", "value": rmp})
+        parts.append(f"额外买入{rmp}国债来补充银行准备金")
+
+    if reinvest and rmp:
+        title = f"纽约联储月度购债{reinvest[:-2]}+{rmp}"
+    elif rmp:
+        title = f"纽约联储启动{rmp}储备购债"
+    else:
+        title = f"纽约联储将买入{reinvest}国债"
+    what = f"纽约联储{period_zh}计划{'，并'.join(parts)}。"
+    if rmp:
+        logic = [
+            f"其中{rmp}是储备管理购买",
+            "这笔钱会变成银行体系现金",
+            "现金更充裕，对美债和美股形成支撑",
+        ]
+        takeaway = "美债和美股短期偏受益"
+    else:
+        logic = [
+            "再投资主要是替换到期国债",
+            "这不直接新增银行体系现金",
+            "持续购债需求对美债价格有支撑",
+        ]
+        takeaway = "美债短期偏受益，现金影响有限"
+    entry = {
+        "title_zh": title,
+        "what": what,
+        "facts": facts,
+        "logic": logic,
+        "takeaway": takeaway,
+        "impact": "偏利好",
+        "affected_assets": ["美债", "美股", "美元"],
+    }
+    return normalize_explained_item(entry, raw)
 
 
 def normalize_explained_item(
@@ -1482,13 +1764,21 @@ def normalize_explained_item(
     what = clean_generated_claims(
         _clean_text(entry.get("what") or entry.get("summary_zh"), 90), source_text, source_values
     )
+    if central_bank_direction_conflict(source_text, f"{title_zh} {what} {takeaway}"):
+        print(f"WARN: dropping '{title_zh}': generated rate direction contradicts the source")
+        return None
     prose_text = " ".join([title_zh, what, takeaway, *logic])
     if not scaled_unit_claims_grounded(prose_text, source_values):
         print(f"WARN: dropping '{title_zh}': unverifiable scaled number in generated prose")
         return None
 
     tag = raw.get("tag") if raw.get("tag") in ALLOWED_TAGS else "宏观"
-    assets = _normalize_assets(entry.get("affected_assets"), source_text[:400], tag)
+    assets = _normalize_assets(
+        entry.get("affected_assets"),
+        source_text[:400],
+        tag,
+        generated_text=f"{title_zh} {what} {takeaway}",
+    )
     impact = str(entry.get("impact") or "中性").strip()
     if impact not in ALLOWED_IMPACTS:
         if "利好" in impact:
@@ -1529,6 +1819,14 @@ def explain_picks(
 ) -> dict[str, dict[str, Any]]:
     """Stage 2: explain each pick from its article text. Returns {item key: analysis}."""
     explained: dict[str, dict[str, Any]] = {}
+    llm_picks: list[dict[str, Any]] = []
+    for item in picks:
+        deterministic = build_nyfed_rmp_analysis(item)
+        if deterministic is not None:
+            explained[item["key"]] = deterministic
+        else:
+            llm_picks.append(item)
+    picks = llm_picks
     for start in range(0, len(picks), EXPLAIN_BATCH_SIZE):
         batch = picks[start : start + EXPLAIN_BATCH_SIZE]
         for item in batch:
@@ -1640,7 +1938,12 @@ def build_news_payload(
         return None
     else:
         print(f"LLM_API_KEY detected (len={len(api_key)}); running select -> explain pipeline...")
-        picks = ensure_primary_picks(candidates, select_picks(candidates, api_key) or [], limit)
+        selected_picks = select_picks(candidates, api_key) or []
+        picks, curated_backup_pool = split_primary_and_backup_picks(
+            selected_picks,
+            candidates,
+            limit,
+        )
         cache = {
             item["key"]: item
             for item in (reusable or {}).get("items", [])
@@ -1658,13 +1961,26 @@ def build_news_payload(
         attempted_backup_keys: set[str] = set()
         while len(ai_items) < limit and backup_budget > 0:
             missing = limit - len(ai_items)
-            backups = choose_backup_candidates(
-                candidates,
-                picks,
-                missing,
-                max_backups=min(4, backup_budget),
-                excluded_keys=attempted_backup_keys,
-            )
+            backup_slots = min(4, backup_budget, max(1, missing * 2))
+            curated_keys = {item.get("key") for item in curated_backup_pool}
+            backups: list[dict[str, Any]] = []
+            for item in curated_backup_pool:
+                key = item.get("key")
+                if key in attempted_backup_keys or any(key == pick.get("key") for pick in picks):
+                    continue
+                backups.append(item)
+                if len(backups) >= backup_slots:
+                    break
+            if len(backups) < backup_slots:
+                backups.extend(
+                    choose_backup_candidates(
+                        candidates,
+                        picks,
+                        missing,
+                        max_backups=backup_slots - len(backups),
+                        excluded_keys=attempted_backup_keys | curated_keys,
+                    )
+                )
             if not backups:
                 break
             attempted_backup_keys.update(item["key"] for item in backups)

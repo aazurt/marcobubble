@@ -22,8 +22,18 @@ class NoiseFilterTest(unittest.TestCase):
                 "PBOC is expected to set the USD/CNY reference rate at 6.6842 – Reuters estimate"
             )
         )
+        self.assertTrue(
+            fn.is_noise_entry(
+                "PBOC sets USD/ CNY reference rate for today at 6.7057 (vs. estimate at 6.6842)"
+            )
+        )
         self.assertTrue(fn.is_noise_entry("Market outlook for the week of 14th-18th December"))
         self.assertTrue(fn.is_noise_entry("Here’s what happened in crypto today"))
+        self.assertTrue(
+            fn.is_noise_entry(
+                "Federal Reserve Board and Federal Open Market Committee release economic projections"
+            )
+        )
 
     def test_real_macro_news_is_not_noise(self):
         self.assertFalse(
@@ -43,6 +53,30 @@ class NoiseFilterTest(unittest.TestCase):
             )
         )
 
+    def test_chart_trading_bodies_are_noise_even_with_newsy_titles(self):
+        body = (
+            "Zcash slipped after the Fed decision. On the daily chart, price is near "
+            "the 680 support zone. Sellers have a defined risk above the trendline, "
+            "while buyers target the 980 resistance next on the 4 hour chart."
+        )
+        self.assertTrue(
+            fn.is_noise_entry(
+                "Zcash needs more than quantum-resistant progress to reverse the downtrend",
+                body,
+            )
+        )
+        event_body = "A tanker was struck near Oman and oil rose 1% as supply risks increased."
+        self.assertFalse(fn.is_noise_entry("Tanker struck off Oman", event_body))
+
+    def test_specific_asset_tags_beat_generic_macro_keywords(self):
+        self.assertEqual(fn.classify_tag("Japan firms trim inflation view to 2.5%"), "日股")
+        self.assertEqual(fn.classify_tag("Bitcoin falls as hawkish Fed weighs"), "加密")
+        self.assertEqual(
+            fn.classify_tag("NAB sees RBA rate cuts as Australian shares and consumer stocks react"),
+            "宏观",
+        )
+        self.assertEqual(fn.classify_tag("S&P 500 rises as Wall Street rally continues"), "美股")
+
 
 def make_candidate(key, title, body="Body with 1 number", feed="feed", tag="宏观"):
     return {
@@ -51,6 +85,8 @@ def make_candidate(key, title, body="Body with 1 number", feed="feed", tag="宏�
         "title": title,
         "body": body,
         "summary": body[:120],
+        "source": "Test Source",
+        "published_at": "12-14 12:00",
         "tag": tag,
         "is_breaking": False,
     }
@@ -98,6 +134,41 @@ class SelectionHelperTest(unittest.TestCase):
             excluded_keys={"first"},
         )
         self.assertEqual([item["key"] for item in backups], ["second"])
+
+    def test_select_stage_returns_ranked_alternates_beyond_the_main_eight(self):
+        candidates = [
+            make_candidate(f"c{i}", f"Market moving headline number {i}")
+            for i in range(1, 15)
+        ]
+        llm_response = {
+            "picks": [
+                {"id": i, "tag": "宏观", "is_breaking": False}
+                for i in range(1, 13)
+            ]
+        }
+        with mock.patch.object(fn, "call_llm_json", return_value=llm_response):
+            picks = fn.select_picks(candidates, "test-key")
+        self.assertEqual(len(picks), 12)
+        self.assertEqual(picks[0]["key"], "c1")
+        self.assertEqual(picks[-1]["key"], "c12")
+
+    def test_pinned_primary_pick_displaces_into_curated_backup_pool(self):
+        nyfed = make_candidate(
+            "nyfed",
+            "NY Fed Restarts RMP: $12.4 billion in reinvestment purchases",
+            feed="nyfed_rmp",
+        )
+        selected = [make_candidate(f"p{i}", f"Pick number {i}") for i in range(10)]
+        primary, backup_pool = fn.split_primary_and_backup_picks(
+            selected,
+            [nyfed] + selected,
+            limit=8,
+        )
+        self.assertEqual(len(primary), 8)
+        self.assertEqual(primary[0]["key"], "nyfed")
+        self.assertEqual(backup_pool[0]["key"], "p7")
+        self.assertIn("p8", [item["key"] for item in backup_pool])
+        self.assertIn("p9", [item["key"] for item in backup_pool])
 
     def test_crude_oil_is_not_classified_as_gold(self):
         self.assertNotEqual(
@@ -180,7 +251,8 @@ class FactGroundingTest(unittest.TestCase):
         self.assertTrue(fn.is_fact_grounded("四次", source))
 
     def test_ungrounded_years_are_stripped_not_published(self):
-        source = fn.source_number_set("China phone shipments hit a 2026 low in November.")
+        source = fn.source_number_set("China phone shipments hit a 2026 low in November with 20.9 million units.")
+        self.assertTrue(fn.is_fact_grounded("2090万部", source))
         self.assertEqual(
             fn.strip_ungrounded_year_claims("2023年11月出货下降", source).strip(),
             "11月出货下降",
@@ -188,6 +260,10 @@ class FactGroundingTest(unittest.TestCase):
         self.assertEqual(
             fn.strip_ungrounded_year_claims("2026年11月出货下降", source),
             "2026年11月出货下降",
+        )
+        self.assertEqual(
+            fn.strip_ungrounded_year_claims("出货量2090万部", source),
+            "出货量2090万部",
         )
 
 
@@ -315,6 +391,42 @@ class NormalizeExplainedItemTest(unittest.TestCase):
         )
         self.assertEqual(item["affected_assets"][0], "日股")
         self.assertNotIn("A股", item["affected_assets"])
+        self.assertNotIn("美股", item["affected_assets"])
+
+    def test_australian_rate_news_prioritizes_australian_assets(self):
+        raw = {
+            **self.RAW,
+            "title": "NAB now sees four RBA rate cuts in 2027, taking the cash rate to 3.85%",
+            "body": (
+                "National Australia Bank expects four 25 basis point cuts over the course of 2027, "
+                "taking the cash rate to 3.85% by year end. An earlier and deeper easing cycle would "
+                "weigh on the Australian dollar as the Federal Reserve keeps rates higher. For Australian "
+                "shares, lower expected borrowing costs support property and consumer stocks."
+            ),
+            "tag": "宏观",
+        }
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "NAB预期2027年降息四次至3.85%",
+                "what": "NAB预计2027年降息四次，年底现金利率降至3.85%。",
+                "facts": [
+                    {"label": "降息次数", "value": "4次"},
+                    {"label": "目标利率", "value": "3.85%"},
+                ],
+                "logic": ["经济放缓", "央行降息四次", "澳元走弱但澳股受益"],
+                "takeaway": "贷款更便宜，澳元可能走弱，澳股或受益",
+                "affected_assets": ["美股", "美元", "黄金"],
+                "impact": "偏利好",
+            },
+            raw,
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["affected_assets"][0], "澳元")
+        self.assertIn("澳股", item["affected_assets"])
+        self.assertNotIn("美股", item["affected_assets"])
+        self.assertNotIn("黄金", item["affected_assets"])
+        self.assertEqual(item["impact"], "偏利空")
 
     def test_takeaway_direction_corrects_obvious_impact_contradictions(self):
         self.assertEqual(
@@ -347,6 +459,19 @@ class NormalizeExplainedItemTest(unittest.TestCase):
                 bad_title,
             )
 
+    def test_rejects_central_bank_direction_reversals(self):
+        item = {
+            "id": 1,
+            "title_zh": "美联储降息到4.25%",
+            "what": "美联储降息0.25个百分点。",
+            "facts": [{"label": "降息幅度", "value": "0.25个百分点"}],
+            "logic": ["借钱变便宜", "支出增加", "股价上涨"],
+            "takeaway": "美股短期上涨",
+            "affected_assets": ["美股"],
+            "impact": "偏利好",
+        }
+        self.assertIsNone(fn.normalize_explained_item(item, self.RAW))
+
     def test_strips_hallucinated_years_instead_of_publishing_them(self):
         item = fn.normalize_explained_item(
             {
@@ -364,6 +489,49 @@ class NormalizeExplainedItemTest(unittest.TestCase):
         self.assertIsNotNone(item)
         self.assertNotIn("2023", item["what"])
         self.assertIn("12月", item["what"])
+
+    def test_nyfed_rmp_analysis_is_deterministic(self):
+        raw = {
+            **self.RAW,
+            "feed": "nyfed_rmp",
+            "title": "NY Fed Restarts RMP (12/14/2026 - 1/14/2027): The Desk plans to conduct approximately $12.4 billion in reinvestment purchases and an additional approximately $10 billion in reserve management purchases",
+            "body": (
+                "New York Fed open market desk operating plan for 12/14/2026 - 1/14/2027: "
+                "The Desk plans to conduct approximately $12.4 billion in reinvestment purchases "
+                "and an additional approximately $10 billion in reserve management purchases over the noted monthly period. "
+                "Reserve management purchases (RMP) are outright Treasury purchases that add reserves (cash) to the banking system."
+            ),
+            "source": "Federal Reserve Bank of New York",
+        }
+        item = fn.build_nyfed_rmp_analysis(raw)
+        self.assertIsNotNone(item)
+        self.assertIn("124亿+100亿美元", item["title_zh"])
+        self.assertEqual(item["facts"][0], {"label": "再投资购买", "value": "124亿美元"})
+        self.assertEqual(item["facts"][1], {"label": "储备管理购买", "value": "100亿美元"})
+        self.assertEqual(item["affected_assets"][0], "美债")
+        self.assertEqual(item["impact"], "偏利好")
+
+    def test_nyfed_rmp_parser_ignores_previous_period_amounts(self):
+        raw = {
+            **self.RAW,
+            "feed": "nyfed_rmp",
+            "title": "NY Fed Monthly Treasury/RMP Plan",
+            "body": (
+                "New York Fed open market desk operating plan for 1/15/2027 - 2/12/2027: "
+                "The Desk plans to conduct approximately $13.0 billion in reinvestment purchases "
+                "and no reserve management purchases over the noted monthly period. "
+                "Previous period (12/14/2026 - 1/14/2027): The Desk plans to conduct approximately "
+                "$12.4 billion in reinvestment purchases and an additional approximately $10 billion "
+                "in reserve management purchases over the noted monthly period. Reserve management "
+                "purchases (RMP) are outright Treasury purchases that add reserves (cash) to the banking system."
+            ),
+            "source": "Federal Reserve Bank of New York",
+        }
+        item = fn.build_nyfed_rmp_analysis(raw)
+        self.assertIsNotNone(item)
+        self.assertEqual(len(item["facts"]), 1)
+        self.assertEqual(item["facts"][0]["value"], "130亿美元")
+        self.assertNotIn("100亿美元", item["what"])
 
     def test_corrects_exact_unit_errors_instead_of_dropping_priority_news(self):
         item = fn.normalize_explained_item(
