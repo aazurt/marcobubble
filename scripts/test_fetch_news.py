@@ -472,6 +472,95 @@ class NormalizeExplainedItemTest(unittest.TestCase):
         }
         self.assertIsNone(fn.normalize_explained_item(item, self.RAW))
 
+    def test_rejects_oil_inflation_and_producer_direction_reversals(self):
+        raw = {
+            **self.RAW,
+            "title": "Tanker struck off Oman as Brent gains about 1% to $85",
+            "body": (
+                "A tanker leaving the Strait of Hormuz was struck by a projectile. Brent crude rose "
+                "about 1% to $85 a barrel as traders added a risk premium. A firmer oil price also "
+                "feeds the inflation worries keeping central banks hawkish this week. If owners avoid "
+                "the strait, physical supply tightens quickly and that would support tanker freight rates."
+            ),
+            "tag": "宏观",
+        }
+        bad_entry = {
+            "id": 1,
+            "title_zh": "油轮遇袭，布伦特油价涨约1%至85美元",
+            "what": "油轮遇袭后，布伦特原油涨约1%至85美元/桶。",
+            "facts": [
+                {"label": "油价", "value": "85美元/桶"},
+                {"label": "涨幅", "value": "约1%"},
+            ],
+            "logic": ["供应风险上升", "油价上涨约1%", "油价上涨压制通胀预期"],
+            "takeaway": "原油价格上行，油气股受压",
+            "affected_assets": ["原油"],
+            "impact": "偏利好",
+        }
+        self.assertIsNone(fn.normalize_explained_item(bad_entry, raw))
+
+    def test_accepts_correct_oil_inflation_direction(self):
+        raw = {
+            **self.RAW,
+            "title": "Tanker struck off Oman as Brent gains about 1% to $85",
+            "body": (
+                "A tanker leaving the Strait of Hormuz was struck by a projectile. Brent crude rose "
+                "about 1% to $85 a barrel as traders added a risk premium. A firmer oil price also "
+                "feeds the inflation worries keeping central banks hawkish this week. If owners avoid "
+                "the strait, physical supply tightens quickly and that would support tanker freight rates."
+            ),
+            "tag": "宏观",
+        }
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "油轮遇袭，布伦特油价涨约1%至85美元",
+                "what": "油轮遇袭后，布伦特原油涨约1%至85美元/桶。",
+                "facts": [
+                    {"label": "油价", "value": "85美元/桶"},
+                    {"label": "涨幅", "value": "约1%"},
+                ],
+                "logic": ["供应风险上升", "油价上涨约1%", "通胀担忧随之升温"],
+                "takeaway": "原油短期偏强，油气股可能受益",
+                "affected_assets": ["原油"],
+                "impact": "偏利好",
+            },
+            raw,
+        )
+        self.assertIsNotNone(item)
+
+    def test_rejects_currency_direction_contradicted_by_source(self):
+        raw = {
+            **self.RAW,
+            "title": "Japan firms trim inflation view to 2.5% as exporters expect 22% profit growth",
+            "body": (
+                "Japanese companies expect inflation of 2.5% and big manufacturers expect earnings "
+                "to jump around 22% this year. A tick lower in firms' inflation view gives the Bank "
+                "of Japan room for patience, which could keep the yen soft. The exporter profit gap "
+                "is supportive for Japanese stocks after last week's technology-led selloff, while "
+                "longer-dated government bond yields will take their cue from the central bank's guidance."
+            ),
+            "tag": "日股",
+        }
+        self.assertIsNone(
+            fn.normalize_explained_item(
+                {
+                    "id": 1,
+                    "title_zh": "日本企业利润预期涨22%",
+                    "what": "日本企业通胀预期为2.5%，大型制造商利润预期增长22%。",
+                    "facts": [
+                        {"label": "通胀预期", "value": "2.5%"},
+                        {"label": "利润预增", "value": "22%"},
+                    ],
+                    "logic": ["利润预期上升22%", "出口企业盈利改善", "日股获得支撑"],
+                    "takeaway": "日股有望受益，日元可能走强",
+                    "affected_assets": ["日股", "日元"],
+                    "impact": "偏利好",
+                },
+                raw,
+            )
+        )
+
     def test_strips_hallucinated_years_instead_of_publishing_them(self):
         item = fn.normalize_explained_item(
             {

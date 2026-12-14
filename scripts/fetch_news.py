@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.6-grounded-assets"
+ENGINE_VERSION = "v4.7-direction-checks"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -487,6 +487,8 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 4. text 为空或明显不足时，不要输出该条；不要只凭标题推断原因，更不要假装读过正文。
 5. 自查 impact：它描述的是 affected_assets[0]。如果 takeaway 说该资产走强、受益、更有吸引力，impact 必须是偏利好；如果说下跌、受压、亏损，impact 必须是偏利空。
 6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；每一步必须由原文明确支持，不得用宏观常识补完原文没说的因果（如“避险需求下降”“央行降息压力减小”）。原文没说明原因时，就只写原文支持的传导链，不要编造。
+7. 商品方向不能写反：油价上涨会加剧通胀担忧，通常利好油气生产商/油气股、利空高耗油行业；不要把油价上涨写成压低通胀或油气股下跌。
+8. takeaway 提到多个资产时，每个方向都必须与原文一致；原文说某货币 soft/weaker，就不能写走强/升值。没有把握就只写受影响最大的第一个资产。
 
 示例（输入是一条美联储加息新闻时的输出）：
 {"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","美债","美元"],"impact":"偏利空"}]}
@@ -1622,6 +1624,46 @@ def central_bank_direction_conflict(source_text: str, generated_text: str) -> bo
     return generated_hike and not generated_cut
 
 
+def market_direction_conflict(source_text: str, generated_text: str) -> bool:
+    """Catch direct direction reversals that numeric grounding cannot detect."""
+    generated = re.sub(r"\s+", "", generated_text)
+    source = re.sub(r"\s+", " ", source_text.lower())
+
+    oil_up = bool(
+        re.search(r"(?:油价|原油|布伦特).{0,16}(?:上涨|上行|走高|上升|涨了?)", generated)
+        or re.search(r"(?:上涨|上行|走高|上升).{0,10}(?:油价|原油|布伦特)", generated)
+    )
+    inflation_down = bool(
+        re.search(r"(?:压制|压低|抑制|缓解|降低).{0,12}通胀", generated)
+        or re.search(r"通胀.{0,12}(?:下降|回落|缓解|受压)", generated)
+    )
+    if oil_up and inflation_down:
+        return True
+
+    producer_down = bool(
+        re.search(r"(?:油气股|能源股|石油股|油气板块|能源板块).{0,12}(?:受压|承压|下跌|走弱|利空)", generated)
+        or re.search(r"(?:受压|承压|下跌|走弱|利空).{0,12}(?:油气股|能源股|石油股|油气板块|能源板块)", generated)
+    )
+    if oil_up and producer_down:
+        return True
+
+    yen_positive = bool(re.search(r"日元[^，。；;.]{0,20}(?:走强|升值|上涨|偏强)", generated))
+    yen_negative = bool(re.search(r"日元[^，。；;.]{0,20}(?:走弱|贬值|下跌|偏弱|疲软)", generated))
+    source_yen_soft = bool(
+        re.search(r"\byen\b[^.]{0,80}\b(?:soft|weak|weaker|depreciat\w*)\b", source)
+        or re.search(r"\b(?:soft|weak|weaker|depreciat\w*)\b[^.]{0,80}\byen\b", source)
+    )
+    source_yen_strong = bool(
+        re.search(r"\byen\b[^.]{0,80}\b(?:strong|stronger|firm|appreciat\w*)\b", source)
+        or re.search(r"\b(?:strong|stronger|firm|appreciat\w*)\b[^.]{0,80}\byen\b", source)
+    )
+    if yen_positive and not yen_negative and source_yen_soft:
+        return True
+    if yen_negative and not yen_positive and source_yen_strong:
+        return True
+    return False
+
+
 def _parse_usd_amount_zh(match: re.Match[str] | None) -> str | None:
     if match is None:
         return None
@@ -1764,10 +1806,13 @@ def normalize_explained_item(
     what = clean_generated_claims(
         _clean_text(entry.get("what") or entry.get("summary_zh"), 90), source_text, source_values
     )
-    if central_bank_direction_conflict(source_text, f"{title_zh} {what} {takeaway}"):
+    prose_text = " ".join([title_zh, what, takeaway, *logic])
+    if central_bank_direction_conflict(source_text, prose_text):
         print(f"WARN: dropping '{title_zh}': generated rate direction contradicts the source")
         return None
-    prose_text = " ".join([title_zh, what, takeaway, *logic])
+    if market_direction_conflict(source_text, prose_text):
+        print(f"WARN: dropping '{title_zh}': generated asset direction contradicts the source")
+        return None
     if not scaled_unit_claims_grounded(prose_text, source_values):
         print(f"WARN: dropping '{title_zh}': unverifiable scaled number in generated prose")
         return None
