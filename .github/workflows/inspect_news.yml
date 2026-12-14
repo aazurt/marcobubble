@@ -1,0 +1,41 @@
+name: Inspect News Payload
+
+on:
+  workflow_dispatch:
+    inputs:
+      inspect_public_key:
+        description: Base64-encoded ephemeral RSA public key for the inspection artifact
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: pip install cryptography
+
+      - name: Re-encrypt news payload for inspection
+        env:
+          APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
+          INSPECT_PUBLIC_KEY_B64: ${{ inputs.inspect_public_key }}
+        run: python scripts/reencrypt_news_for_inspection.py docs/news_data.enc news_payload_inspect.json
+
+      - name: Upload encrypted inspection artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: news-payload-inspect-${{ github.run_id }}
+          path: news_payload_inspect.json
+          retention-days: 1
