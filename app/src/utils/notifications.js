@@ -86,7 +86,7 @@ export async function maybeSendLocalNotification(data, alerts) {
         {
           id: Math.floor(Date.now() % 2147483647),
           channelId: ALERT_CHANNEL_ID,
-          title: 'MacroBubble 提醒',
+          title: 'marcobubble 提醒',
           body: alerts.map((a) => a.label).join('；'),
           schedule: { at: new Date(Date.now() + 500) },
           extra: { updated_at: data.updated_at }
@@ -113,7 +113,7 @@ export async function sendTestNotification() {
     if (perm.display !== 'granted') {
       return {
         ok: false,
-        message: '通知权限未开启，请在小米「设置 → 应用管理 → MacroBubble → 通知管理」中打开允许通知与悬浮通知。'
+        message: '通知权限未开启，请在小米「设置 → 应用管理 → marcobubble → 通知管理」中打开允许通知与悬浮通知。'
       };
     }
     await LocalNotifications.schedule({
@@ -121,7 +121,7 @@ export async function sendTestNotification() {
         {
           id: Math.floor(Date.now() % 2147483647),
           channelId: ALERT_CHANNEL_ID,
-          title: 'MacroBubble 通知测试成功',
+          title: 'marcobubble 通知测试成功',
           body: '如看到横幅弹窗，说明小米悬浮通知已正常工作！',
           schedule: { at: new Date(Date.now() + 400) }
         }

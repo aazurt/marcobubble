@@ -147,7 +147,7 @@ export default function App() {
         <div className="top-bar-left">
           <div className="brand-row">
             <span className="brand-dot" />
-            <h1 className="brand-title">MacroBubble</h1>
+            <h1 className="brand-title">marcobubble</h1>
           </div>
         </div>
 

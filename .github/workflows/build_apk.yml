@@ -64,8 +64,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.app_meta.outputs.version }}
-          name: MacroBubble v${{ steps.app_meta.outputs.version }}
+          name: marcobubble v${{ steps.app_meta.outputs.version }}
           body: |
-            MacroBubble v${{ steps.app_meta.outputs.version }} Android 安装包（自动构建发布）。
+            marcobubble v${{ steps.app_meta.outputs.version }} Android 安装包（自动构建发布）。
           files: app/android/app/build/outputs/apk/debug/app-debug.apk
           make_latest: true

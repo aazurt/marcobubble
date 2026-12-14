@@ -1,6 +1,6 @@
 {
   "appId": "com.self.macrobubble",
-  "appName": "MacroBubble",
+  "appName": "marcobubble",
   "webDir": "dist",
   "plugins": {
     "LocalNotifications": {

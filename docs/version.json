@@ -1,6 +1,6 @@
 {
-  "version": "3.2.0",
+  "version": "3.2.1",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.2.0：全新大字版。首页一句话结论；每条新闻都带原文数据和「为什么」；去掉了版本号、更新时间等没人看的信息。",
-  "updated_at": "2026-12-14 17:30:00"
+  "release_notes": "v3.2.1：修正应用名称拼写；改进每日新闻的来源质量、数字换算和受影响资产标注。",
+  "updated_at": "2026-12-14 21:01:30"
 }

@@ -128,7 +128,7 @@ export default function SettingsModal({
         <section className="modal-section">
           <div className="modal-section-title">小米 / 安卓通知测试</div>
           <div className="settings-hint">
-            小米 HyperOS 需在「设置 → 应用管理 → MacroBubble → 通知管理」中打开「允许通知」与「悬浮通知」。
+            小米 HyperOS 需在「设置 → 应用管理 → marcobubble → 通知管理」中打开「允许通知」与「悬浮通知」。
           </div>
           <button
             type="button"
