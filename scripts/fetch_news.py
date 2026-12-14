@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.7-direction-checks"
+ENGINE_VERSION = "v4.8-clean-conclusions"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -244,7 +244,7 @@ ASSET_TEXT_ALIASES = {
     "原油": ("原油", "油价", "石油"),
 }
 POSITIVE_IMPACT_PHRASES = ("更有吸引力", "更有利", "更划算", "走强", "受益", "上涨", "走高", "上扬", "支撑", "机会赚钱", "利好")
-NEGATIVE_IMPACT_PHRASES = ("下跌", "走低", "走弱", "受压", "承压", "亏损", "利空", "流出")
+NEGATIVE_IMPACT_PHRASES = ("下跌", "走低", "走弱", "受压", "承压", "压力", "贬值", "受挫", "亏损", "利空", "流出")
 
 # Filter out bank personnel, individual enforcement actions, and routine admin notices
 NOISE_KEYWORDS = [
@@ -481,9 +481,9 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 - impact：这条新闻对 affected_assets 第一个资产是 "偏利好" | "偏利空" | "中性"
 
 铁律：
-1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元，$12.4 billion → 124亿美元，绝不能写成12.4亿美元），严禁编造、估算、相加相减或凭记忆补充数字。原文分别给出 $12.4 billion 和 $10 billion 时，只能分别引用，不能把合计写成 $22.4 billion / 224亿美元。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
+1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元，$12.4 billion → 124亿美元，绝不能写成12.4亿美元），严禁编造、估算、相加相减或凭记忆补充数字。年份和财年也只能来自原文；原文说 this fiscal year 时写「本财年」，不要自己换算成具体年份。原文分别给出 $12.4 billion 和 $10 billion 时，只能分别引用，不能把合计写成 $22.4 billion / 224亿美元。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
 2. 说人话：不用「鹰派、鸽派、流动性、估值、风险偏好、承压、提振」这类词；绕不开的术语用括号解释，如「加息（借钱变贵）」。
-3. 禁止空话：不写「值得关注」「保持谨慎」「或将影响」「不确定性上升」，要给出明确方向。
+3. 禁止空话：不写「值得关注」「继续关注」「保持谨慎」「谨慎持有」「或将影响」「不确定性上升」，要给出明确方向。
 4. text 为空或明显不足时，不要输出该条；不要只凭标题推断原因，更不要假装读过正文。
 5. 自查 impact：它描述的是 affected_assets[0]。如果 takeaway 说该资产走强、受益、更有吸引力，impact 必须是偏利好；如果说下跌、受压、亏损，impact 必须是偏利空。
 6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；每一步必须由原文明确支持，不得用宏观常识补完原文没说的因果（如“避险需求下降”“央行降息压力减小”）。原文没说明原因时，就只写原文支持的传导链，不要编造。
@@ -1191,7 +1191,7 @@ def strip_ungrounded_year_claims(text: str, source_values: set[float]) -> str:
         year = float(match.group(1))
         return match.group(0) if _round_num(year) in source_values else ""
 
-    cleaned = re.sub(r"(?<!\d)(20\d{2})年", replace, text)
+    cleaned = re.sub(r"(?<!\d)(20\d{2})(?:财政|财)?年", replace, text)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
@@ -1589,10 +1589,52 @@ def _normalize_assets(
     return model_assets[:3]
 
 
+def align_assets_with_takeaway(assets: list[str], takeaway: str) -> list[str]:
+    """Put the first asset explicitly discussed by the conclusion first."""
+    lowered = takeaway.lower()
+    positions: list[tuple[int, int, str]] = []
+    for index, asset in enumerate(assets):
+        aliases = ASSET_TEXT_ALIASES.get(asset, (asset,))
+        asset_positions = [
+            lowered.find(alias.lower())
+            for alias in aliases
+            if alias.lower() in lowered
+        ]
+        asset_positions = [pos for pos in asset_positions if pos >= 0]
+        if asset_positions:
+            positions.append((min(asset_positions), index, asset))
+    if not positions:
+        return assets
+    _pos, _index, first = min(positions)
+    return [first] + [asset for asset in assets if asset != first]
+
+
+def strip_empty_takeaway_clauses(text: str) -> str:
+    """Remove filler advice/watch clauses that add no directional information."""
+    clauses = [clause.strip() for clause in re.split(r"[,，;；。!！?？\n]+", text) if clause.strip()]
+    kept: list[str] = []
+    for clause in clauses:
+        compact = re.sub(r"\s+", "", clause)
+        if re.fullmatch(
+            r"(?:投资者)?(?:应|需|需要|建议)?(?:保持)?谨慎(?:持有|操作)?(?:相关.{0,8})?(?:或(?:减仓|观望))?",
+            compact,
+        ):
+            continue
+        if re.fullmatch(
+            r"(?:后市|市场|油价|金价|股价|后续|此事|动向|走势)?(?:值得|继续|持续|密切|保持)?关注(?:后续|进展|动向|走势)?",
+            compact,
+        ):
+            continue
+        if re.search(r"值得关注|保持谨慎|或将影响|不确定性上升", compact):
+            continue
+        kept.append(clause)
+    return "，".join(kept)
+
+
 def infer_impact_from_takeaway(takeaway: str, primary_asset: str) -> str | None:
     """Catch obvious contradictions between the conclusion and the first asset's direction."""
     aliases = ASSET_TEXT_ALIASES.get(primary_asset, (primary_asset,))
-    clauses = [clause for clause in re.split(r"[,，;；。.!！?？\n]+", takeaway) if clause]
+    clauses = [clause for clause in re.split(r"[,，;；。!！?？\n]+", takeaway) if clause]
     matching = [
         clause
         for clause in clauses
@@ -1759,8 +1801,10 @@ def normalize_explained_item(
     title_zh = clean_generated_claims(
         _clean_text(entry.get("title_zh") or entry.get("title"), 40), source_text, source_values
     )
-    takeaway = clean_generated_claims(
-        _clean_text(entry.get("takeaway"), 60), source_text, source_values
+    takeaway = strip_empty_takeaway_clauses(
+        clean_generated_claims(
+            _clean_text(entry.get("takeaway"), 60), source_text, source_values
+        )
     )
     if not title_zh or not takeaway:
         return None
@@ -1824,6 +1868,7 @@ def normalize_explained_item(
         tag,
         generated_text=f"{title_zh} {what} {takeaway}",
     )
+    assets = align_assets_with_takeaway(assets, takeaway)
     impact = str(entry.get("impact") or "中性").strip()
     if impact not in ALLOWED_IMPACTS:
         if "利好" in impact:

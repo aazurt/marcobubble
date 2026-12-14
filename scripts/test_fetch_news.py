@@ -265,6 +265,15 @@ class FactGroundingTest(unittest.TestCase):
             fn.strip_ungrounded_year_claims("出货量2090万部", source),
             "出货量2090万部",
         )
+        self.assertEqual(
+            fn.strip_ungrounded_year_claims("日本企业2024财年把通胀预期定在2.5%", source),
+            "日本企业把通胀预期定在2.5%",
+        )
+        fiscal_source = fn.source_number_set("Companies made plans for fiscal 2026 around 155 yen.")
+        self.assertEqual(
+            fn.strip_ungrounded_year_claims("日本企业2026财年把汇率定在155日元", fiscal_source),
+            "日本企业2026财年把汇率定在155日元",
+        )
 
 
 class NormalizeExplainedItemTest(unittest.TestCase):
@@ -559,6 +568,77 @@ class NormalizeExplainedItemTest(unittest.TestCase):
                 },
                 raw,
             )
+        )
+
+    def test_normalizes_live_japan_year_and_primary_asset_slips(self):
+        raw = {
+            **self.RAW,
+            "title": "Japan firms trim inflation view to 2.5% as exporters expect 22% profit growth",
+            "body": (
+                "Japanese companies expect inflation of 2.5% and big manufacturers expect earnings "
+                "to jump around 22% this year. A tick lower in firms' inflation view gives the Bank "
+                "of Japan room for patience, which could keep the yen soft. Firms built their plans "
+                "for this fiscal year around a dollar averaging about 155 yen, while the market has "
+                "been trading around 160. That gap flatters exporters' profits and is supportive "
+                "for Japanese stocks after last week's technology-led selloff."
+            ),
+            "tag": "日股",
+        }
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "日本企业通胀预期2.5%，制造业利润涨22%",
+                "what": "日本企业2024财年把通胀预期定在2.5%，大制造商预计利润今年将跳涨约22%。",
+                "facts": [
+                    {"label": "通胀预期", "value": "2.5%"},
+                    {"label": "利润预期涨幅", "value": "22%"},
+                    {"label": "企业汇率预期", "value": "155日元/美元"},
+                ],
+                "logic": ["利润预期大涨22%", "出口企业盈利改善", "日股获得支撑"],
+                "takeaway": "日股可能受益走强，日元面临贬值压力",
+                "affected_assets": ["日元", "日股"],
+                "impact": "偏利好",
+            },
+            raw,
+        )
+        self.assertIsNotNone(item)
+        self.assertNotIn("2024", item["what"])
+        self.assertEqual(item["affected_assets"][0], "日股")
+        self.assertEqual(item["impact"], "偏利好")
+
+    def test_assets_are_aligned_with_the_first_takeaway_asset(self):
+        self.assertEqual(
+            fn.align_assets_with_takeaway(
+                ["日元", "日股"],
+                "日股可能受益走强，日元面临贬值压力",
+            ),
+            ["日股", "日元"],
+        )
+        self.assertEqual(
+            fn.align_assets_with_takeaway(
+                ["日股", "日元"],
+                "日元面临贬值压力，日股可能受益",
+            ),
+            ["日元", "日股"],
+        )
+        self.assertEqual(
+            fn.infer_impact_from_takeaway("日元面临贬值压力", "日元"),
+            "偏利空",
+        )
+
+    def test_removes_empty_takeaway_clauses(self):
+        self.assertEqual(
+            fn.strip_empty_takeaway_clauses("原油价格上涨，对油气股有利，油价继续关注"),
+            "原油价格上涨，对油气股有利",
+        )
+        self.assertEqual(
+            fn.strip_empty_takeaway_clauses("手机制造股可能受压，建议谨慎持有相关A股"),
+            "手机制造股可能受压",
+        )
+        self.assertEqual(fn.strip_empty_takeaway_clauses("后市值得关注"), "")
+        self.assertEqual(
+            fn.strip_empty_takeaway_clauses("利率升至4.25%，美股短期下跌，后市继续关注"),
+            "利率升至4.25%，美股短期下跌",
         )
 
     def test_strips_hallucinated_years_instead_of_publishing_them(self):
