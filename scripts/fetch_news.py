@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.1-grounded-facts-8"
+ENGINE_VERSION = "v4.2-grounded-facts-8"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -324,7 +324,7 @@ TAG_RULES: list[tuple[str, list[str]]] = [
     ),
     (
         "黄金",
-        ["gold", "bullion", "silver", "precious metal", "crude oil", "oil price"],
+        ["gold", "bullion", "silver", "precious metal"],
     ),
     (
         "日股",
@@ -392,7 +392,7 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 - impact：这条新闻对 affected_assets 第一个资产是 "偏利好" | "偏利空" | "中性"
 
 铁律：
-1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元），严禁编造、估算或凭记忆补充数字。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
+1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元，$12.4 billion → 124亿美元，绝不能写成12.4亿美元），严禁编造、估算或凭记忆补充数字。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
 2. 说人话：不用「鹰派、鸽派、流动性、估值、风险偏好、承压、提振」这类词；绕不开的术语用括号解释，如「加息（借钱变贵）」。
 3. 禁止空话：不写「值得关注」「保持谨慎」「或将影响」「不确定性上升」，要给出明确方向。
 4. text 为空时只根据 title 写：facts 只取 title 里的数字；title 里也没有数字时不要输出该条。不要假装读过正文。
@@ -905,10 +905,12 @@ def is_fact_grounded(value: str, source_values: set[float]) -> bool:
             number = float(match.group(1).replace(",", ""))
         except ValueError:
             return False
-        candidates = {number}
         unit = match.group(2)
         if unit:
-            candidates.add(number * (_ZH_MULTIPLIERS.get(unit) or _EN_MULTIPLIERS.get(unit, 1)))
+            multiplier = _ZH_MULTIPLIERS.get(unit) or _EN_MULTIPLIERS.get(unit, 1)
+            candidates = {number * multiplier}
+        else:
+            candidates = {number}
         if is_basis_points:
             candidates.add(number / 100)
         if is_percent:
@@ -1148,11 +1150,12 @@ def choose_backup_candidates(
     picks: list[dict[str, Any]],
     needed: int,
     max_backups: int = 4,
+    excluded_keys: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Choose numeric, non-duplicate alternates when the first selection falls short."""
     if needed <= 0:
         return []
-    selected_keys = {pick.get("key") for pick in picks}
+    selected_keys = {pick.get("key") for pick in picks} | set(excluded_keys or ())
     existing_titles = [str(pick.get("title") or "") for pick in picks]
     backup_count = min(max_backups, max(1, needed * 2))
     backups: list[dict[str, Any]] = []
@@ -1434,9 +1437,21 @@ def build_news_payload(
         explained = explain_picks(to_explain, api_key) if to_explain else {}
         ai_items = merge_valid_items(picks, explained, cache)
 
-        missing = limit - len(ai_items)
-        backups = choose_backup_candidates(candidates, picks, missing)
-        if backups:
+        backup_budget = 6
+        attempted_backup_keys: set[str] = set()
+        while len(ai_items) < limit and backup_budget > 0:
+            missing = limit - len(ai_items)
+            backups = choose_backup_candidates(
+                candidates,
+                picks,
+                missing,
+                max_backups=min(4, backup_budget),
+                excluded_keys=attempted_backup_keys,
+            )
+            if not backups:
+                break
+            attempted_backup_keys.update(item["key"] for item in backups)
+            backup_budget -= len(backups)
             print(f"{missing} valid item(s) missing; trying {len(backups)} backup candidate(s)")
             backup_explained = explain_picks(backups, api_key)
             ai_items.extend(merge_valid_items(backups, backup_explained, cache)[:missing])

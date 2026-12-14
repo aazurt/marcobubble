@@ -74,6 +74,23 @@ class SelectionHelperTest(unittest.TestCase):
         )
         self.assertEqual([item["key"] for item in backups], ["backup-one", "backup-two"])
 
+    def test_backup_candidates_can_exclude_prior_attempts(self):
+        first = make_candidate("first", "Bitcoin ETFs draw 571 million in weekly inflows")
+        second = make_candidate("second", "Nikkei jumps 2 percent on chip rebound")
+        backups = fn.choose_backup_candidates(
+            [first, second],
+            [],
+            needed=1,
+            excluded_keys={"first"},
+        )
+        self.assertEqual([item["key"] for item in backups], ["second"])
+
+    def test_crude_oil_is_not_classified_as_gold(self):
+        self.assertNotEqual(
+            fn.classify_tag("Crude oil rebounds after military action near Hormuz"),
+            "黄金",
+        )
+
 
 class FactGroundingTest(unittest.TestCase):
     def setUp(self):
@@ -95,6 +112,10 @@ class FactGroundingTest(unittest.TestCase):
 
     def test_invented_numbers_are_rejected(self):
         for value in ["4.5%", "400亿美元", "50个基点", "创历史新高", "13比0"]:
+            self.assert_rejected(value)
+
+    def test_wrong_unit_conversions_are_rejected(self):
+        for value in ["12.4亿美元", "10亿美元"]:
             self.assert_rejected(value)
 
     def test_calendar_parts_are_not_treated_as_data(self):
