@@ -113,6 +113,14 @@ class SelectionHelperTest(unittest.TestCase):
             fn.prefetch_priority_bodies([priority, ordinary])
         fetch_body.assert_called_once_with(priority)
 
+    def test_unfetchable_wrapper_links_cannot_support_analysis(self):
+        google = make_candidate("google", "Bitcoin falls below 47,000", body="")
+        google["url"] = "https://news.google.com/rss/articles/example"
+        cnbc = make_candidate("cnbc", "India inflation rises to 6.17%", body="")
+        cnbc["url"] = "https://www.cnbc.com/2026/12/14/india-inflation.html"
+        self.assertFalse(fn.can_support_analysis(google))
+        self.assertTrue(fn.can_support_analysis(cnbc))
+
 
 class FactGroundingTest(unittest.TestCase):
     def setUp(self):
@@ -144,6 +152,18 @@ class FactGroundingTest(unittest.TestCase):
         self.assertTrue(fn.scaled_unit_claims_grounded("计划买入124亿美元国债", self.source))
         self.assertFalse(fn.scaled_unit_claims_grounded("计划买入12.4亿美元国债", self.source))
         self.assertFalse(fn.scaled_unit_claims_grounded("合计买入224亿美元国债", self.source))
+
+    def test_exact_mantissa_unit_errors_are_mechanically_corrected(self):
+        corrected = fn.correct_unit_conversions(
+            "再投资12.4亿美元，储备管理10亿美元",
+            FOMC_TEXT,
+        )
+        self.assertIn("124亿美元", corrected)
+        self.assertIn("100亿美元", corrected)
+        self.assertEqual(
+            fn.correct_unit_conversions("合计22.4亿美元", FOMC_TEXT),
+            "合计22.4亿美元",
+        )
 
     def test_calendar_parts_are_not_treated_as_data(self):
         self.assert_grounded("12月9日起加息到4.25%")
@@ -191,6 +211,24 @@ class NormalizeExplainedItemTest(unittest.TestCase):
             fn.normalize_explained_item({"id": 1, "title_zh": "标题", "takeaway": ""}, self.RAW)
         )
 
+    def test_rejects_items_without_article_text(self):
+        raw = {**self.RAW, "title": "Bitcoin falls below 47,000", "body": ""}
+        self.assertIsNone(
+            fn.normalize_explained_item(
+                {
+                    "id": 1,
+                    "title_zh": "比特币跌破47,000美元",
+                    "what": "比特币跌破47,000美元。",
+                    "facts": [{"label": "价格", "value": "47,000美元"}],
+                    "logic": ["市场情绪转弱", "投资者抛售", "价格跌破47,000美元"],
+                    "takeaway": "比特币短期承压",
+                    "affected_assets": ["比特币"],
+                    "impact": "偏利空",
+                },
+                raw,
+            )
+        )
+
     def test_rejects_items_without_verified_facts(self):
         base_entry = {
             "id": 1,
@@ -235,7 +273,9 @@ class NormalizeExplainedItemTest(unittest.TestCase):
         raw = {
             **self.RAW,
             "title": "Japan firms trim inflation view to 2.5% as manufacturers' mood hits a high",
-            "body": "Japan firms trimmed inflation expectations to 2.5% while large manufacturers reported stronger confidence.",
+            "body": ("Japan firms trimmed inflation expectations to 2.5% while large manufacturers reported stronger confidence. "
+            "The survey said sentiment improved across exporters and factory managers, with companies reporting better earnings expectations "
+            "and the central bank watching the results closely before its next policy decision."),
             "tag": "日股",
         }
         item = fn.normalize_explained_item(
@@ -285,11 +325,35 @@ class NormalizeExplainedItemTest(unittest.TestCase):
                 bad_title,
             )
 
+    def test_corrects_exact_unit_errors_instead_of_dropping_priority_news(self):
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "纽约联储12月投12.4亿美元再投资",
+                "what": "纽约联储计划进行12.4亿美元再投资购买和10亿美元储备管理购买。",
+                "facts": [
+                    {"label": "再投资购买", "value": "12.4亿美元"},
+                    {"label": "储备管理购买", "value": "10亿美元"},
+                ],
+                "logic": ["联储买入国债", "银行准备金增加", "美股获得支撑"],
+                "takeaway": "美股有小幅支撑",
+                "affected_assets": ["美股"],
+                "impact": "偏利好",
+            },
+            self.RAW,
+        )
+        self.assertIsNotNone(item)
+        self.assertIn("124亿美元", item["title_zh"])
+        self.assertEqual(item["facts"][0]["value"], "124亿美元")
+        self.assertEqual(item["facts"][1]["value"], "100亿美元")
+
     def test_oil_news_prioritizes_crude_oil_and_drops_unrelated_assets(self):
         raw = {
             **self.RAW,
             "title": "Crude oil rebounds after military action near Hormuz",
-            "body": "Brent crude oil rose about 1% to $85 a barrel after a tanker was struck near the Strait of Hormuz.",
+            "body": ("Brent crude oil rose about 1% to $85 a barrel after a tanker was struck near the Strait of Hormuz. "
+            "The maritime security report said the vessel caught fire, and traders said shipping risk in the strait could tighten supply "
+            "if owners avoided the route or insurers raised war-risk premiums in the coming days."),
             "tag": "宏观",
         }
         item = fn.normalize_explained_item(

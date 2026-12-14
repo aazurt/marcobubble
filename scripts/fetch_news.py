@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.3-grounded-prose-assets"
+ENGINE_VERSION = "v4.4-unit-corrected-assets"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -416,7 +416,7 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元，$12.4 billion → 124亿美元，绝不能写成12.4亿美元），严禁编造、估算、相加相减或凭记忆补充数字。原文分别给出 $12.4 billion 和 $10 billion 时，只能分别引用，不能把合计写成 $22.4 billion / 224亿美元。原文没有可引用的具体数字时，不要输出该条；宁可少输出，也不要用空的 facts 凑数。
 2. 说人话：不用「鹰派、鸽派、流动性、估值、风险偏好、承压、提振」这类词；绕不开的术语用括号解释，如「加息（借钱变贵）」。
 3. 禁止空话：不写「值得关注」「保持谨慎」「或将影响」「不确定性上升」，要给出明确方向。
-4. text 为空时只根据 title 写：facts 只取 title 里的数字；title 里也没有数字时不要输出该条。不要假装读过正文。
+4. text 为空或明显不足时，不要输出该条；不要只凭标题推断原因，更不要假装读过正文。
 5. 自查 impact：它描述的是 affected_assets[0]。如果 takeaway 说该资产走强、受益、更有吸引力，impact 必须是偏利好；如果说下跌、受压、亏损，impact 必须是偏利空。
 6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；每一步必须由原文明确支持，不得用宏观常识补完原文没说的因果（如“避险需求下降”“央行降息压力减小”）。原文没说明原因时，就只写原文支持的传导链，不要编造。
 
@@ -793,6 +793,14 @@ def _candidate_rank(item: dict[str, Any]) -> float:
     return item["ts"] + bonus_hours * 3600
 
 
+def can_support_analysis(item: dict[str, Any]) -> bool:
+    """Whether this item already has, or can in principle fetch, article text."""
+    if len(item.get("body") or "") >= MIN_BODY_CHARS:
+        return True
+    host = urlparse(item.get("url") or "").netloc.lower()
+    return not any(host == blocked or host.endswith("." + blocked) for blocked in NO_ARTICLE_FETCH_HOSTS)
+
+
 def select_candidates(
     raw_items: list[dict[str, Any]],
     max_items: int = MAX_AI_CANDIDATES,
@@ -802,6 +810,8 @@ def select_candidates(
     used: dict[str, int] = {}
     candidates: list[dict[str, Any]] = []
     for item in raw_items:
+        if not can_support_analysis(item):
+            continue
         feed = item.get("feed") or ""
         if used.get(feed, 0) >= caps.get(feed, max_items):
             continue
@@ -949,6 +959,66 @@ def is_fact_grounded(value: str, source_values: set[float]) -> bool:
         if not any(_round_num(c) in source_values for c in candidates):
             return False
     return has_numeric_data
+
+
+def _format_zh_quantity(value: float) -> str:
+    abs_value = abs(value)
+    unit = ""
+    scaled = value
+    for multiplier, suffix in ((1e12, "万亿"), (1e8, "亿"), (1e4, "万")):
+        if abs_value >= multiplier:
+            scaled = value / multiplier
+            unit = suffix
+            break
+    rendered = f"{scaled:.6f}".rstrip("0").rstrip(".")
+    return f"{rendered}{unit}"
+
+
+def correct_unit_conversions(text: str, source_text: str) -> str:
+    """Repair mechanical billion/million -> 亿/万 mistakes when unambiguous.
+
+    The correction is accepted only when the generated mantissa exactly matches
+    one explicitly scaled number in the source (for example 12.4 in
+    "$12.4 billion"). It never invents or approves new numbers: unmapped and
+    ambiguous claims are left unchanged so the grounding check can reject them.
+    """
+    lowered_source = source_text.lower()
+    source_values = source_number_set(source_text)
+    source_scaled: dict[float, set[float]] = {}
+    for source_match in _SOURCE_NUM_RE.finditer(lowered_source):
+        source_unit = source_match.group(2)
+        if not source_unit:
+            continue
+        try:
+            source_number = float(source_match.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        mantissa = _round_num(source_number)
+        scaled = _round_num(source_number * _EN_MULTIPLIERS[source_unit])
+        source_scaled.setdefault(mantissa, set()).add(scaled)
+
+    if not source_scaled:
+        return text
+
+    def replace(match: re.Match[str]) -> str:
+        original = match.group(0)
+        unit = match.group(2)
+        if not unit or match.group(3):
+            return original
+        try:
+            number = float(match.group(1).replace(",", ""))
+        except ValueError:
+            return original
+        multiplier = _ZH_MULTIPLIERS.get(unit) or _EN_MULTIPLIERS.get(unit, 1)
+        generated_scaled = _round_num(number * multiplier)
+        if generated_scaled in source_values:
+            return original
+        candidates = source_scaled.get(_round_num(number))
+        if not candidates or len(candidates) != 1:
+            return original
+        return _format_zh_quantity(next(iter(candidates)))
+
+    return _FACT_NUM_RE.sub(replace, text)
 
 
 def scaled_unit_claims_grounded(text: str, source_values: set[float]) -> bool:
@@ -1310,13 +1380,17 @@ def normalize_explained_item(
     entry: dict[str, Any],
     raw: dict[str, Any],
 ) -> dict[str, Any] | None:
-    title_zh = _clean_text(entry.get("title_zh") or entry.get("title"), 40)
-    takeaway = _clean_text(entry.get("takeaway"), 60)
-    if not title_zh or not takeaway:
-        return None
-
     source_text = f"{raw['title']} {raw.get('body') or ''}"
     source_values = source_number_set(source_text)
+    title_zh = correct_unit_conversions(
+        _clean_text(entry.get("title_zh") or entry.get("title"), 40), source_text
+    )
+    takeaway = correct_unit_conversions(_clean_text(entry.get("takeaway"), 60), source_text)
+    if not title_zh or not takeaway:
+        return None
+    if len(raw.get("body") or "") < MIN_BODY_CHARS:
+        print(f"WARN: dropping '{title_zh}': no article text to ground the reasoning")
+        return None
 
     facts: list[dict[str, str]] = []
     dropped: list[str] = []
@@ -1324,7 +1398,7 @@ def normalize_explained_item(
         if not isinstance(fact, dict):
             continue
         label = _clean_text(fact.get("label"), 16)
-        value = _clean_text(fact.get("value"), 22)
+        value = correct_unit_conversions(_clean_text(fact.get("value"), 22), source_text)
         if not label or not value:
             continue
         if is_fact_grounded(value, source_values):
@@ -1341,7 +1415,10 @@ def normalize_explained_item(
     if isinstance(raw_logic, str):
         raw_logic = re.split(r"\s*(?:→|->|=>|；|;|\n)\s*", raw_logic)
     logic = [
-        re.sub(r"^\s*(?:\d+[.、)）]|[①②③④])\s*", "", _clean_text(step, 60))
+        correct_unit_conversions(
+            re.sub(r"^\s*(?:\d+[.、)）]|[①②③④])\s*", "", _clean_text(step, 60)),
+            source_text,
+        )
         for step in (raw_logic if isinstance(raw_logic, list) else [])
     ]
     logic = [step for step in logic if step][:4]
@@ -1349,7 +1426,9 @@ def normalize_explained_item(
         print(f"WARN: dropping '{title_zh}': missing reasoning chain")
         return None
 
-    what = _clean_text(entry.get("what") or entry.get("summary_zh"), 90)
+    what = correct_unit_conversions(
+        _clean_text(entry.get("what") or entry.get("summary_zh"), 90), source_text
+    )
     prose_text = " ".join([title_zh, what, takeaway, *logic])
     if not scaled_unit_claims_grounded(prose_text, source_values):
         print(f"WARN: dropping '{title_zh}': unverifiable scaled number in generated prose")
