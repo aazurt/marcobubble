@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.4-unit-corrected-assets"
+ENGINE_VERSION = "v4.5-grounded-date-facts"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -459,7 +459,9 @@ _WORD_NUMBERS = {
 _EN_UNIT = r"thousand|million|billion|trillion|mn|bn|tn|[kmbt](?![a-z])"
 _ZH_UNIT = "|".join(_ZH_MULTIPLIERS)
 _SOURCE_NUM_RE = re.compile(rf"({_NUM})\s?({_EN_UNIT})?")
-_FACT_NUM_RE = re.compile(rf"({_NUM})\s?({_ZH_UNIT}|{_EN_UNIT})?(月|日|号)?")
+_FACT_NUM_RE = re.compile(rf"({_NUM})\s?({_ZH_UNIT}|{_EN_UNIT})?(月|日(?!元)|号)?")
+_ZH_FACT_NUM_RE = re.compile(r"([零一二两三四五六七八九十]+)(?=次|只|个|条|笔|倍|家|项|轮|档|年|周|季度|基点|个百分点|%)")
+_ZH_DIGIT_NUMBERS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 
 
 def http_get_bytes(url: str, timeout: int = 15) -> bytes:
@@ -928,11 +930,29 @@ def source_number_set(text: str) -> set[float]:
     return values
 
 
+def _parse_zh_cardinal(text: str) -> int | None:
+    if len(text) == 1:
+        if text == "十":
+            return 10
+        return _ZH_DIGIT_NUMBERS.get(text)
+    if text.startswith("十") and len(text) == 2:
+        ones = _ZH_DIGIT_NUMBERS.get(text[1])
+        return 10 + ones if ones is not None else None
+    if "十" in text and len(text) <= 3:
+        left, _, right = text.partition("十")
+        tens = _ZH_DIGIT_NUMBERS.get(left, 1 if not left else None)
+        ones = _ZH_DIGIT_NUMBERS.get(right, 0 if not right else None)
+        if tens is not None and ones is not None:
+            return tens * 10 + ones
+    return None
+
+
 def is_fact_grounded(value: str, source_values: set[float]) -> bool:
     """True when every number in a fact value can be traced back to the source text."""
     lowered = value.lower()
     matches = list(_FACT_NUM_RE.finditer(lowered))
-    if not matches:
+    zh_matches = list(_ZH_FACT_NUM_RE.finditer(lowered))
+    if not matches and not zh_matches:
         return False
     is_basis_points = "基点" in lowered or "bp" in lowered
     is_percent = "%" in lowered or "百分" in lowered
@@ -952,6 +972,19 @@ def is_fact_grounded(value: str, source_values: set[float]) -> bool:
             candidates = {number * multiplier}
         else:
             candidates = {number}
+        if is_basis_points:
+            candidates.add(number / 100)
+        if is_percent:
+            candidates.add(number * 100)
+        if not any(_round_num(c) in source_values for c in candidates):
+            return False
+
+    for zh_match in zh_matches:
+        number = _parse_zh_cardinal(zh_match.group(1))
+        if number is None:
+            return False
+        has_numeric_data = True
+        candidates = {float(number)}
         if is_basis_points:
             candidates.add(number / 100)
         if is_percent:
@@ -1019,6 +1052,23 @@ def correct_unit_conversions(text: str, source_text: str) -> str:
         return _format_zh_quantity(next(iter(candidates)))
 
     return _FACT_NUM_RE.sub(replace, text)
+
+
+def strip_ungrounded_year_claims(text: str, source_values: set[float]) -> str:
+    """Remove hallucinated years while keeping source-backed years intact."""
+
+    def replace(match: re.Match[str]) -> str:
+        year = float(match.group(1))
+        return match.group(0) if _round_num(year) in source_values else ""
+
+    cleaned = re.sub(r"(?<!\d)(20\d{2})年", replace, text)
+    cleaned = re.sub(r"(?<!\d)(20\d{2})(?!\d)", replace, cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def clean_generated_claims(text: str, source_text: str, source_values: set[float]) -> str:
+    corrected = correct_unit_conversions(text, source_text)
+    return strip_ungrounded_year_claims(corrected, source_values)
 
 
 def scaled_unit_claims_grounded(text: str, source_values: set[float]) -> bool:
@@ -1382,10 +1432,12 @@ def normalize_explained_item(
 ) -> dict[str, Any] | None:
     source_text = f"{raw['title']} {raw.get('body') or ''}"
     source_values = source_number_set(source_text)
-    title_zh = correct_unit_conversions(
-        _clean_text(entry.get("title_zh") or entry.get("title"), 40), source_text
+    title_zh = clean_generated_claims(
+        _clean_text(entry.get("title_zh") or entry.get("title"), 40), source_text, source_values
     )
-    takeaway = correct_unit_conversions(_clean_text(entry.get("takeaway"), 60), source_text)
+    takeaway = clean_generated_claims(
+        _clean_text(entry.get("takeaway"), 60), source_text, source_values
+    )
     if not title_zh or not takeaway:
         return None
     if len(raw.get("body") or "") < MIN_BODY_CHARS:
@@ -1398,7 +1450,7 @@ def normalize_explained_item(
         if not isinstance(fact, dict):
             continue
         label = _clean_text(fact.get("label"), 16)
-        value = correct_unit_conversions(_clean_text(fact.get("value"), 22), source_text)
+        value = clean_generated_claims(_clean_text(fact.get("value"), 22), source_text, source_values)
         if not label or not value:
             continue
         if is_fact_grounded(value, source_values):
@@ -1415,9 +1467,10 @@ def normalize_explained_item(
     if isinstance(raw_logic, str):
         raw_logic = re.split(r"\s*(?:→|->|=>|；|;|\n)\s*", raw_logic)
     logic = [
-        correct_unit_conversions(
+        clean_generated_claims(
             re.sub(r"^\s*(?:\d+[.、)）]|[①②③④])\s*", "", _clean_text(step, 60)),
             source_text,
+            source_values,
         )
         for step in (raw_logic if isinstance(raw_logic, list) else [])
     ]
@@ -1426,8 +1479,8 @@ def normalize_explained_item(
         print(f"WARN: dropping '{title_zh}': missing reasoning chain")
         return None
 
-    what = correct_unit_conversions(
-        _clean_text(entry.get("what") or entry.get("summary_zh"), 90), source_text
+    what = clean_generated_claims(
+        _clean_text(entry.get("what") or entry.get("summary_zh"), 90), source_text, source_values
     )
     prose_text = " ".join([title_zh, what, takeaway, *logic])
     if not scaled_unit_claims_grounded(prose_text, source_values):
@@ -1503,18 +1556,24 @@ def explain_picks(
             print(f"ERROR: [explain] batch starting at {start} returned no items")
             continue
 
+        returned_ids: set[int] = set()
         for entry in raw_list:
             if not isinstance(entry, dict):
                 continue
             try:
-                raw_ref = id_to_raw.get(int(entry.get("id")))
+                entry_id = int(entry.get("id"))
             except (TypeError, ValueError):
-                raw_ref = None
+                continue
+            returned_ids.add(entry_id)
+            raw_ref = id_to_raw.get(entry_id)
             if raw_ref is None:
                 continue
             normalized = normalize_explained_item(entry, raw_ref)
             if normalized is not None:
                 explained[raw_ref["key"]] = normalized
+        omitted = [item["title"][:90] for idx, item in id_to_raw.items() if idx not in returned_ids]
+        if omitted:
+            print(f"WARN: [explain] LLM omitted {len(omitted)} input(s): {' | '.join(omitted)}")
     return explained
 
 
@@ -1595,7 +1654,7 @@ def build_news_payload(
         explained = explain_picks(to_explain, api_key) if to_explain else {}
         ai_items = merge_valid_items(picks, explained, cache)
 
-        backup_budget = 6
+        backup_budget = 8
         attempted_backup_keys: set[str] = set()
         while len(ai_items) < limit and backup_budget > 0:
             missing = limit - len(ai_items)
@@ -1610,7 +1669,11 @@ def build_news_payload(
                 break
             attempted_backup_keys.update(item["key"] for item in backups)
             backup_budget -= len(backups)
-            print(f"{missing} valid item(s) missing; trying {len(backups)} backup candidate(s)")
+            backup_titles = " | ".join(item["title"][:70] for item in backups)
+            print(
+                f"{missing} valid item(s) missing; trying {len(backups)} backup candidate(s): "
+                f"{backup_titles}"
+            )
             backup_explained = explain_picks(backups, api_key)
             ai_items.extend(merge_valid_items(backups, backup_explained, cache)[:missing])
 

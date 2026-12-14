@@ -168,6 +168,28 @@ class FactGroundingTest(unittest.TestCase):
     def test_calendar_parts_are_not_treated_as_data(self):
         self.assert_grounded("12月9日起加息到4.25%")
 
+    def test_yen_values_are_not_treated_as_calendar_days(self):
+        source = fn.source_number_set(
+            "Firms built plans around a dollar averaging about 155 yen, while the market traded around 160 yen."
+        )
+        self.assertTrue(fn.is_fact_grounded("155日元/美元", source))
+        self.assertTrue(fn.is_fact_grounded("约155-160日元", source))
+
+    def test_chinese_cardinal_numbers_in_facts_are_grounded(self):
+        source = fn.source_number_set("NAB now sees four rate cuts in 2027.")
+        self.assertTrue(fn.is_fact_grounded("四次", source))
+
+    def test_ungrounded_years_are_stripped_not_published(self):
+        source = fn.source_number_set("China phone shipments hit a 2026 low in November.")
+        self.assertEqual(
+            fn.strip_ungrounded_year_claims("2023年11月出货下降", source).strip(),
+            "11月出货下降",
+        )
+        self.assertEqual(
+            fn.strip_ungrounded_year_claims("2026年11月出货下降", source),
+            "2026年11月出货下降",
+        )
+
 
 class NormalizeExplainedItemTest(unittest.TestCase):
     RAW = {
@@ -324,6 +346,24 @@ class NormalizeExplainedItemTest(unittest.TestCase):
                 fn.normalize_explained_item({**base_entry, "title_zh": bad_title}, self.RAW),
                 bad_title,
             )
+
+    def test_strips_hallucinated_years_instead_of_publishing_them(self):
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "美联储加息到4.25%",
+                "what": "2023年12月美联储加息0.25个百分点。",
+                "facts": [{"label": "加息幅度", "value": "0.25个百分点"}],
+                "logic": ["借钱变贵", "支出减少", "股价承压"],
+                "takeaway": "美股短期容易跌",
+                "affected_assets": ["美股"],
+                "impact": "偏利空",
+            },
+            self.RAW,
+        )
+        self.assertIsNotNone(item)
+        self.assertNotIn("2023", item["what"])
+        self.assertIn("12月", item["what"])
 
     def test_corrects_exact_unit_errors_instead_of_dropping_priority_news(self):
         item = fn.normalize_explained_item(
