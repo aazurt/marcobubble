@@ -1,6 +1,6 @@
 {
-  "version": "3.2.1",
+  "version": "3.2.2",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.2.1：修正应用名称拼写；改进每日新闻的来源质量、数字换算和受影响资产标注。",
-  "updated_at": "2026-12-14 21:01:30"
+  "release_notes": "v3.2.2：全球地图升级为可交互地球，拖动即可旋转、点击图钉查看地区详情，并修复平面地图上的两条横线伪影。",
+  "updated_at": "2026-12-14 22:45:00"
 }
