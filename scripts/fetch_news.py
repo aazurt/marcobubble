@@ -32,8 +32,9 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-GITHUB_MODELS_ENDPOINT = "https://models.github.ai/inference/chat/completions"
-DEFAULT_GITHUB_MODEL = "openai/gpt-4o-mini"
+DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_LLM_MODEL = "llama-3.3-70b-versatile"
+FALLBACK_LLM_MODEL = "llama-3.1-8b-instant"
 MAX_AI_CANDIDATES = 25
 # Keep total user payload well below 3000 tokens (including system prompt) to avoid HTTP 413
 MAX_USER_INPUT_CHARS = 5_000
@@ -604,37 +605,16 @@ def _pack_candidates_within_budget(
     return id_to_raw, json.dumps(packed_list, ensure_ascii=False, separators=(",", ":"))
 
 
-def analyze_with_github_models(
-    raw_items: list[dict[str, Any]],
-    github_token: str,
-) -> list[dict[str, Any]] | None:
-    if not github_token or requests is None or not raw_items:
-        return None
-
-    id_to_raw, compact_json = _pack_candidates_within_budget(raw_items)
-    if not id_to_raw:
-        return None
-
-    model_name = os.environ.get("GITHUB_MODELS_MODEL", DEFAULT_GITHUB_MODEL).strip() or DEFAULT_GITHUB_MODEL
-    user_prompt = (
-        "以下是最新的英文一手宏观与财经新闻列表（仅含 id、title、source、published_at），"
-        "请精选 Top 8~12 条核心情报并输出结构化 JSON：\n"
-        + compact_json
-    )
-
-    est_tokens = int((len(AI_SYSTEM_PROMPT) + len(user_prompt)) / 3.2)
-    print(
-        f"Calling GitHub Models ({model_name}) with {len(id_to_raw)} items "
-        f"({len(user_prompt)} chars, ~{est_tokens} est tokens)..."
-    )
-
+def _call_llm_once(
+    endpoint: str,
+    api_key: str,
+    model_name: str,
+    user_prompt: str,
+) -> tuple[int, str]:
     headers = {
-        "Authorization": f"Bearer {github_token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-
     payload = {
         "model": model_name,
         "temperature": 0.2,
@@ -644,65 +624,108 @@ def analyze_with_github_models(
             {"role": "user", "content": user_prompt},
         ],
     }
+    resp = requests.post(
+        endpoint,
+        headers=headers,
+        json=payload,
+        timeout=60,
+    )
+    return resp.status_code, resp.text
 
-    try:
-        resp = requests.post(
-            GITHUB_MODELS_ENDPOINT,
-            headers=headers,
-            json=payload,
-            timeout=60,
+
+def analyze_with_llm(
+    raw_items: list[dict[str, Any]],
+    api_key: str,
+) -> list[dict[str, Any]] | None:
+    if not api_key or requests is None or not raw_items:
+        return None
+
+    id_to_raw, compact_json = _pack_candidates_within_budget(raw_items)
+    if not id_to_raw:
+        return None
+
+    endpoint = os.environ.get("LLM_BASE_URL", "").strip() or DEFAULT_LLM_BASE_URL
+    primary_model = os.environ.get("LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    user_prompt = (
+        "以下是最新的英文一手宏观与财经新闻列表（仅含 id、title、source、published_at），"
+        "请精选 Top 8~12 条核心情报并输出结构化 JSON（必须包含 items 数组）：\n"
+        + compact_json
+    )
+
+    est_tokens = int((len(AI_SYSTEM_PROMPT) + len(user_prompt)) / 3.2)
+    models_to_try = [primary_model]
+    if "groq.com" in endpoint and primary_model != FALLBACK_LLM_MODEL:
+        models_to_try.append(FALLBACK_LLM_MODEL)
+
+    for attempt_idx, model_name in enumerate(models_to_try):
+        print(
+            f"Calling LLM ({model_name} @ {endpoint}) with {len(id_to_raw)} items "
+            f"({len(user_prompt)} chars, ~{est_tokens} est tokens)..."
         )
-        if resp.status_code != 200:
-            print(
-                f"ERROR: GitHub Models HTTP {resp.status_code} | "
-                f"body={resp.text[:1500]}"
+        try:
+            status_code, raw_body = _call_llm_once(
+                endpoint, api_key, model_name, user_prompt
             )
-            return None
-
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices:
-            print(f"ERROR: GitHub Models returned empty choices | body={resp.text[:1000]}")
-            return None
-
-        text_out = str(choices[0].get("message", {}).get("content") or "").strip()
-        if not text_out:
-            print(f"ERROR: GitHub Models returned empty message content | body={resp.text[:1000]}")
-            return None
-
-        parsed = _extract_json_block(text_out)
-        raw_list = parsed.get("items") if isinstance(parsed, dict) else parsed
-        if not isinstance(raw_list, list):
-            print(f"ERROR: GitHub Models JSON missing items list | content={text_out[:1000]}")
-            return None
-
-        normalized: list[dict[str, Any]] = []
-        for entry in raw_list:
-            if not isinstance(entry, dict):
+            if status_code == 429 and attempt_idx + 1 < len(models_to_try):
+                print(
+                    f"WARN: LLM HTTP 429 on {model_name}; retrying with fallback "
+                    f"model {models_to_try[attempt_idx + 1]}..."
+                )
                 continue
-            norm = normalize_ai_item(entry, id_to_raw)
-            if norm is not None:
-                normalized.append(norm)
+            if status_code != 200:
+                print(
+                    f"ERROR: LLM HTTP {status_code} ({model_name}) | "
+                    f"body={raw_body[:500]}"
+                )
+                return None
 
-        if normalized:
-            print(
-                f"GitHub Models ({model_name}) distilled {len(id_to_raw)} items "
-                f"-> {len(normalized)} core intel items"
-            )
-            return normalized[:12]
+            data = json.loads(raw_body)
+            choices = data.get("choices") or []
+            if not choices:
+                print(f"ERROR: LLM returned empty choices | body={raw_body[:500]}")
+                return None
 
-        print(f"ERROR: GitHub Models returned 0 valid items after normalization | content={text_out[:1000]}")
-    except requests.exceptions.RequestException as exc:
-        resp_obj = getattr(exc, "response", None)
-        if resp_obj is not None:
-            print(
-                f"ERROR: GitHub Models request exception HTTP {resp_obj.status_code} | "
-                f"body={resp_obj.text[:1500]}"
-            )
-        else:
-            print(f"ERROR: GitHub Models request exception: {exc}")
-    except Exception as exc:
-        print(f"ERROR: GitHub Models processing failed: {exc}")
+            text_out = str(choices[0].get("message", {}).get("content") or "").strip()
+            if not text_out:
+                print(f"ERROR: LLM returned empty message content | body={raw_body[:500]}")
+                return None
+
+            parsed = _extract_json_block(text_out)
+            raw_list = parsed.get("items") if isinstance(parsed, dict) else parsed
+            if not isinstance(raw_list, list):
+                print(f"ERROR: LLM JSON missing items list | content={text_out[:500]}")
+                return None
+
+            normalized: list[dict[str, Any]] = []
+            for entry in raw_list:
+                if not isinstance(entry, dict):
+                    continue
+                norm = normalize_ai_item(entry, id_to_raw)
+                if norm is not None:
+                    normalized.append(norm)
+
+            if normalized:
+                print(
+                    f"LLM ({model_name}) distilled {len(id_to_raw)} items "
+                    f"-> {len(normalized)} core intel items"
+                )
+                return normalized[:12]
+
+            print(f"ERROR: LLM returned 0 valid items after normalization | content={text_out[:500]}")
+            return None
+        except requests.exceptions.RequestException as exc:
+            resp_obj = getattr(exc, "response", None)
+            if resp_obj is not None:
+                print(
+                    f"ERROR: LLM request exception HTTP {resp_obj.status_code} | "
+                    f"body={resp_obj.text[:500]}"
+                )
+            else:
+                print(f"ERROR: LLM request exception: {exc}")
+            return None
+        except Exception as exc:
+            print(f"ERROR: LLM processing failed: {exc}")
+            return None
 
     return None
 
@@ -715,7 +738,7 @@ def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> li
             {
                 "title": entry["title"],
                 "title_zh": entry["title"],
-                "summary_zh": entry.get("summary") or "未启用 GitHub Models AI 解读，当前展示英文一手原始快讯。",
+                "summary_zh": entry.get("summary") or "未启用 AI 解读，当前展示英文一手原始快讯。",
                 "ai_verdict": "",
                 "impact": "中性",
                 "affected_assets": infer_affected_assets(combined),
@@ -731,14 +754,14 @@ def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> li
 
 def build_news_payload(limit: int = 12) -> dict[str, Any]:
     raw_items = collect_raw_items()
-    github_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    api_key = os.environ.get("LLM_API_KEY", "").strip()
 
     ai_items: list[dict[str, Any]] | None = None
-    if github_token:
-        print(f"GITHUB_TOKEN detected (len={len(github_token)}); invoking GitHub Models...")
-        ai_items = analyze_with_github_models(raw_items, github_token)
+    if api_key:
+        print(f"LLM_API_KEY detected (len={len(api_key)}); invoking OpenAI-compatible LLM...")
+        ai_items = analyze_with_llm(raw_items, api_key)
     else:
-        print("Info: GITHUB_TOKEN not set; gracefully degrading to raw English primary feed.")
+        print("Info: LLM_API_KEY not set; gracefully degrading to raw English primary feed.")
 
     if ai_items:
         final_items = ai_items[:limit]
@@ -749,7 +772,7 @@ def build_news_payload(limit: int = 12) -> dict[str, Any]:
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     return {
-        "engine": "v3.1-github-models",
+        "engine": "v3.1-groq-llm",
         "ai_enabled": ai_enabled,
         "updated_at": updated_at,
         "raw_count": len(raw_items),
