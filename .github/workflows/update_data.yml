@@ -36,12 +36,6 @@ jobs:
           APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
         run: python scripts/fetch_data.py
 
-      - name: Refresh financial news
-        env:
-          APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-        run: python scripts/fetch_news.py
-
       - name: Commit and push updated data
         run: |
           git config user.name "github-actions[bot]"
@@ -50,6 +44,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes in docs/"
           else
-            git commit -m "chore(data): update encrypted dashboard & news [skip ci]"
+            git commit -m "chore(data): update encrypted dashboard [skip ci]"
+            git pull --rebase
             git push
           fi

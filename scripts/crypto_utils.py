@@ -43,6 +43,44 @@ def encrypt_json_payload(payload: dict[str, Any], access_key: str) -> dict[str, 
     }
 
 
+def decrypt_json_payload(envelope: dict[str, Any], access_key: str) -> dict[str, Any]:
+    """Decrypt an envelope produced by `encrypt_json_payload`."""
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=base64.b64decode(envelope["salt"]),
+        iterations=int(envelope.get("iter") or PBKDF2_ITERATIONS),
+    )
+    derived_key = kdf.derive(access_key.encode("utf-8"))
+    plaintext = AESGCM(derived_key).decrypt(
+        base64.b64decode(envelope["iv"]),
+        base64.b64decode(envelope["ciphertext"]),
+        None,
+    )
+    return json.loads(plaintext.decode("utf-8"))
+
+
+def read_payload_envelope(
+    input_path: Path,
+    access_key: str | None = None,
+) -> dict[str, Any] | None:
+    """
+    Read back a payload written by `write_payload_envelope`.
+    Returns None when the file is missing, unreadable, or cannot be decrypted with `access_key`.
+    """
+    try:
+        envelope = json.loads(input_path.read_text(encoding="utf-8"))
+        if not envelope.get("encrypted"):
+            data = envelope.get("data")
+            return data if isinstance(data, dict) else None
+        key = (access_key or "").strip()
+        if not key:
+            return None
+        return decrypt_json_payload(envelope, key)
+    except Exception:
+        return None
+
+
 def write_payload_envelope(
     output_path: Path,
     payload: dict[str, Any],

@@ -1,37 +1,45 @@
 #!/usr/bin/env python3
 """
-Breaking Financial News Intelligence Engine for MacroBubble v3.1
-Pulls high-signal English primary macro/central-bank/market sources
-(Federal Reserve, NY Fed Treasury/RMP operations, WSJ, MarketWatch, FT,
-Google News EN), filters administrative/enforcement noise, runs GitHub Models
-(openai/gpt-4o-mini) AI curation & macro impact analysis, and writes
+Breaking Financial News Intelligence Engine for MacroBubble v3.2
+Pulls English primary macro/central-bank/market sources together with their
+article text (RSS full text or best-effort page fetch), then runs a two-stage
+OpenAI-compatible LLM pipeline (Groq by default):
+  1. select  - pick the handful of stories that actually move markets
+  2. explain - for each pick, pull the hard numbers out of the source text and
+               write a plain-language "what happened -> why -> so what" breakdown
+Numbers reported by the model are verified against the source text before they
+are published, and finished analyses are reused across runs via the previous
 docs/news_data.enc (AES-256-GCM when APP_ACCESS_KEY is set).
 """
 
 from __future__ import annotations
 
 import email.utils
+import hashlib
 import json
 import os
 import re
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 try:
     import requests
 except ImportError:
     requests = None
 
-from crypto_utils import write_payload_envelope
+from crypto_utils import read_payload_envelope, write_payload_envelope
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
+ENGINE_VERSION = "v4-grounded"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -39,41 +47,93 @@ GROQ_FALLBACK_MODELS = [
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-20b",
 ]
-MAX_AI_CANDIDATES = 25
-# Keep total user payload well below 3000 tokens (including system prompt) to avoid HTTP 413
-MAX_USER_INPUT_CHARS = 5_000
+
+# Groq free tier allows 8K tokens/minute per model (prompt + max_completion_tokens),
+# so every request below is sized to stay under that with headroom.
+MAX_AI_CANDIDATES = 30
+MAX_PICKS = 8
+SELECT_INPUT_CHARS = 9_500
+SELECT_MAX_TOKENS = 1_500
+EXPLAIN_BATCH_SIZE = 4
+EXPLAIN_TEXT_CHARS = 1_100
+EXPLAIN_MAX_TOKENS = 3_500
+MAX_RATE_LIMIT_WAIT_SECONDS = 75
+
+MAX_BODY_CHARS = 6_000
+MIN_BODY_CHARS = 300
 
 NYFED_RMP_URL = (
     "https://www.newyorkfed.org/markets/domestic-market-operations/"
     "monetary-policy-implementation/treasury-securities/"
     "treasury-securities-operational-details"
 )
+NYFED_MAX_AGE_HOURS = 120
 
-# High-signal English primary sources (central banks + tier-1 markets/macro/crypto)
-RSS_FEEDS: list[tuple[str, str, str, int]] = [
+# (feed name, default source, url, max items, max age in hours, candidate cap)
+RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
     (
         "fed_press",
         "Federal Reserve",
         "https://www.federalreserve.gov/feeds/press_all.xml",
         10,
+        120,
+        4,
     ),
     (
-        "wsj_markets",
-        "WSJ Markets",
-        "https://feeds.a.dj.com/rss/RSSMarketsMain.xml",
+        "investinglive",
+        "investingLive",
+        "https://investinglive.com/feed/",
+        25,
+        36,
         10,
     ),
     (
-        "marketwatch",
-        "MarketWatch",
-        "https://feeds.content.dowjones.io/public/rss/mw_topstories",
-        10,
+        "cnbc_economy",
+        "CNBC",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258",
+        12,
+        48,
+        5,
+    ),
+    (
+        "cnbc_finance",
+        "CNBC",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664",
+        12,
+        48,
+        4,
     ),
     (
         "ft_markets",
         "Financial Times",
         "https://www.ft.com/markets?format=rss",
         10,
+        36,
+        4,
+    ),
+    (
+        "mw_bulletins",
+        "MarketWatch",
+        "https://feeds.content.dowjones.io/public/rss/mw_bulletins",
+        8,
+        36,
+        3,
+    ),
+    (
+        "scmp_china_economy",
+        "SCMP",
+        "https://www.scmp.com/rss/318421/feed",
+        10,
+        36,
+        4,
+    ),
+    (
+        "cointelegraph",
+        "Cointelegraph",
+        "https://cointelegraph.com/rss",
+        10,
+        24,
+        3,
     ),
     (
         "gnews_macro_fed_gold_btc",
@@ -81,10 +141,12 @@ RSS_FEEDS: list[tuple[str, str, str, int]] = [
         (
             "https://news.google.com/rss/search?"
             "q=(%22Federal+Reserve%22+OR+FOMC+OR+%22Treasury+yields%22+OR+"
-            "%22reserve+management+purchases%22+OR+gold+OR+bitcoin)+when:2d"
+            "%22reserve+management+purchases%22+OR+%22gold+price%22+OR+bitcoin)+when:2d"
             "&hl=en-US&gl=US&ceid=US:en"
         ),
-        12,
+        10,
+        36,
+        3,
     ),
     (
         "gnews_global_equities",
@@ -96,17 +158,42 @@ RSS_FEEDS: list[tuple[str, str, str, int]] = [
             "&hl=en-US&gl=US&ceid=US:en"
         ),
         10,
-    ),
-    (
-        "gnews_business_en",
-        "Google News Business",
-        "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en",
-        8,
+        36,
+        3,
     ),
 ]
 
+# Pages that only return a paywall / JS shell: fetching them wastes a request
+NO_ARTICLE_FETCH_HOSTS = (
+    "news.google.com",
+    "ft.com",
+    "wsj.com",
+    "marketwatch.com",
+    "bloomberg.com",
+)
+
 ALLOWED_IMPACTS = {"偏利好", "偏利空", "中性"}
 ALLOWED_TAGS = {"宏观", "美股", "A股港股", "日股", "黄金", "加密"}
+ALLOWED_ASSETS = ["美股", "A股", "港股", "日股", "黄金", "比特币", "美元", "美债"]
+ASSET_ALIASES = {
+    "加密": "比特币",
+    "加密货币": "比特币",
+    "btc": "比特币",
+    "bitcoin": "比特币",
+    "中概": "港股",
+    "中概股": "港股",
+    "中概/港股": "港股",
+    "a股港股": "A股",
+    "a股/港股": "A股",
+    "日元": "日股",
+    "日股/日元": "日股",
+    "美元流动性": "美元",
+    "美元指数": "美元",
+    "美国国债": "美债",
+    "国债": "美债",
+    "纳指": "美股",
+    "标普500": "美股",
+}
 
 # Filter out bank personnel, individual enforcement actions, and routine admin notices
 NOISE_KEYWORDS = [
@@ -128,7 +215,19 @@ NOISE_KEYWORDS = [
     "appoints new",
     "board announces retirement",
     "advisory council",
+    "college fed challenge",
+    "dollar thresholds",
+    "option expiries",
+    "prop firm",
+    "what are the main events",
+    "market news wrap",
+    "market news:",
+    "technical analysis",
+    "(nasdaq:",
+    "(nyse:",
+    "index futures",
 ]
+NOISE_URL_PARTS = ["/education/", "/orders/", "/technical-analysis/", "/sponsored"]
 
 BREAKING_KEYWORDS = [
     "federal reserve",
@@ -160,6 +259,17 @@ BREAKING_KEYWORDS = [
     "boj",
     "pboc",
     "stimulus",
+]
+
+# Central-bank releases that should outrank ordinary headlines of the same age
+PRIORITY_KEYWORDS = [
+    "fomc",
+    "federal funds",
+    "monetary policy",
+    "economic projections",
+    "balance sheet",
+    "reserve management",
+    "discount rate",
 ]
 
 TAG_RULES: list[tuple[str, list[str]]] = [
@@ -209,49 +319,118 @@ TAG_RULES: list[tuple[str, list[str]]] = [
 ]
 
 ASSET_RULES: list[tuple[str, list[str]]] = [
-    ("美元流动性", ["fed", "fomc", "rmp", "reserve management", "treasury", "liquidity", "repo", "balance sheet"]),
+    ("美元", ["fed", "fomc", "rmp", "reserve management", "liquidity", "repo", "balance sheet", "dollar", "dxy", "greenback"]),
     ("美债", ["treasury", "bond", "yield", "10-year", "2-year"]),
     ("美股", ["s&p 500", "nasdaq", "dow", "wall street", "stocks", "equities", "nvidia"]),
-    ("中概/港股", ["china", "hang seng", "hong kong", "pboc", "alibaba", "tencent"]),
-    ("日股/日元", ["nikkei", "boj", "bank of japan", "yen", "japan"]),
+    ("港股", ["china", "hang seng", "hong kong", "pboc", "alibaba", "tencent"]),
+    ("日股", ["nikkei", "boj", "bank of japan", "yen", "japan"]),
     ("黄金", ["gold", "bullion", "precious metal"]),
     ("比特币", ["bitcoin", "btc", "crypto", "ethereum"]),
-    ("美元", ["dollar", "dxy", "greenback", "fx"]),
 ]
 
-HEADERS = {
-    "User-Agent": (
+# newyorkfed.org and CNBC reject non-browser agents with HTTP 403, so try a browser UA first
+USER_AGENTS = [
+    (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    (
         "Mozilla/5.0 (compatible; Google-Agent; "
         "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
     ),
+]
+HEADERS = {
+    "User-Agent": USER_AGENTS[0],
     "Accept": "application/rss+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
 }
 
-AI_SYSTEM_PROMPT = """你是宏观对冲基金首席策略师。你会收到最多 25 条英文一手财经/央行标题（含 id、title、source、published_at）。
-任务：
-1. 剔除水文、个股八卦、监管个案处罚和重复报道，只精选对全球流动性、美联储、美债、美股、中概/港股、日股、黄金、比特币真正有影响的 Top 8~12 条核心情报（如含纽约联储 RMP/国债购债计划或 FOMC 公告必须优先入选）。
-2. 严格返回 JSON 对象 `{"items":[...]}`，每条必须包含字段：
-- `id`: 整数，对应输入条目的 id
-- `title_zh`: 精炼中文标题（<=36字）
-- `summary_zh`: 1~2句白话拆解发生了什么
-- `ai_verdict`: AI 核心判断（点明是实质政策转向还是技术性维稳/情绪噪音，以及对仓位或走势的含义，50~100字）
-- `impact`: 只能是 `"偏利好"` | `"偏利空"` | `"中性"`
-- `affected_assets`: 2~4个受影响标的数组，如 `["美元流动性","黄金","比特币"]`
-- `is_breaking`: 布尔值
-- `tag`: 只能是 `"宏观"` | `"美股"` | `"A股港股"` | `"日股"` | `"黄金"` | `"加密"`
-- `source`: 保留输入中的英文来源
-- `published_at`: 保留输入中的北京时间
+SELECT_SYSTEM_PROMPT = """你是财经新闻主编，读者是完全不懂金融的普通投资者。
+你会收到最多 30 条英文财经新闻候选，每条含 id、title、src（来源）、time（北京时间）、has_text（是否拿到了正文）、hint（正文开头）。
+任务：挑出对普通人的钱（美股、A股/港股、日股、黄金、比特币、美元与利率）影响最大的 6~8 条，按重要性从高到低排序。
+规则：
+1. 优先选：央行利率决议与官员表态、美联储买债/缩表、通胀/就业/GDP 等重磅数据、关税与地缘冲突、大盘大涨大跌及其原因。
+2. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、与金融无关的内容。
+3. 同一件事只留一条，优先留 has_text 为 true、数字更具体的那条。
+4. 宁缺毋滥：真正重要的不足 6 条就少选，不要凑数。
+严格返回 JSON 对象：{"picks":[{"id":整数,"tag":"宏观"|"美股"|"A股港股"|"日股"|"黄金"|"加密","is_breaking":布尔}]}
+is_breaking 只给 24 小时内的重大突发（央行决议、重磅数据公布、市场剧烈波动）。只输出合法 JSON。"""
+
+EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新闻的财经编辑。读者看不懂术语，只关心四件事：发生了什么、具体数字是多少、为什么重要、对自己的钱意味着什么。
+
+你会收到几条英文财经新闻，每条含 id、title、source、text（原文摘录，可能为空）。逐条解读，严格返回 JSON 对象 {"items":[...]}，每条包含：
+- id：整数，对应输入 id
+- title_zh：中文标题，≤20字，大白话，一眼看懂；原文有关键数字就写进标题
+- what：一句话说清发生了什么，≤45字，必须带上原文里的具体数字、主体、时间
+- facts：原文里的 2~4 个硬数据，每项 {"label":"指标名，≤10字","value":"数值+单位，≤14字"}
+- logic：2~3 步因果链的字符串数组，每步 ≤28字，按「原因 → 传导 → 结果」写，把上面的数字用进去
+- takeaway：一句话结论，≤26字，直说对普通人的钱（股票/黄金/比特币/存贷款）意味着什么
+- affected_assets：1~3 个受影响最大的资产，只能从 ["美股","A股","港股","日股","黄金","比特币","美元","美债"] 里选，影响最大的放第一个
+- impact：这条新闻对 affected_assets 第一个资产是 "偏利好" | "偏利空" | "中性"
+
+铁律：
+1. 所有数字只能来自该条的 title 或 text，可以换算成中文单位（如 $40 billion → 400亿美元），严禁编造、估算或凭记忆补充数字。原文没有数字时 facts 返回 []，不要硬凑。
+2. 说人话：不用「鹰派、鸽派、流动性、估值、风险偏好、承压、提振」这类词；绕不开的术语用括号解释，如「加息（借钱变贵）」。
+3. 禁止空话：不写「值得关注」「保持谨慎」「或将影响」「不确定性上升」，要给出明确方向。
+4. text 为空时只根据 title 写：facts 只取 title 里的数字，logic 写常识性因果，不要假装读过正文。
+
+示例（输入是一条美联储加息新闻时的输出）：
+{"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","黄金","比特币"],"impact":"偏利空"}]}
 只输出合法 JSON。"""
+
+_NUM = r"\d[\d,]*(?:\.\d+)?"
+_EN_MULTIPLIERS = {
+    "thousand": 1e3,
+    "million": 1e6,
+    "billion": 1e9,
+    "trillion": 1e12,
+    "mn": 1e6,
+    "bn": 1e9,
+    "tn": 1e12,
+    "k": 1e3,
+    "m": 1e6,
+    "b": 1e9,
+    "t": 1e12,
+}
+_ZH_MULTIPLIERS = {
+    "万亿": 1e12,
+    "千亿": 1e11,
+    "百亿": 1e10,
+    "十亿": 1e9,
+    "亿": 1e8,
+    "千万": 1e7,
+    "百万": 1e6,
+    "十万": 1e5,
+    "万": 1e4,
+    "千": 1e3,
+}
+_WORD_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "hundred": 100,
+    "half": 0.5, "quarter": 0.25, "double": 2, "triple": 3,
+}
+_EN_UNIT = r"thousand|million|billion|trillion|mn|bn|tn|[kmbt](?![a-z])"
+_ZH_UNIT = "|".join(_ZH_MULTIPLIERS)
+_SOURCE_NUM_RE = re.compile(rf"({_NUM})\s?({_EN_UNIT})?")
+_FACT_NUM_RE = re.compile(rf"({_NUM})\s?({_ZH_UNIT}|{_EN_UNIT})?(月|日|号)?")
 
 
 def http_get_bytes(url: str, timeout: int = 15) -> bytes:
-    if requests is not None:
-        resp = requests.get(url, headers=HEADERS, timeout=timeout)
-        resp.raise_for_status()
-        return resp.content
-    req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    last_error: Exception | None = None
+    for user_agent in USER_AGENTS:
+        headers = {**HEADERS, "User-Agent": user_agent}
+        try:
+            if requests is not None:
+                resp = requests.get(url, headers=headers, timeout=timeout)
+                resp.raise_for_status()
+                return resp.content
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_error = exc
+    raise last_error if last_error else RuntimeError(f"failed to fetch {url}")
 
 
 def strip_html(raw: str | None) -> str:
@@ -263,9 +442,12 @@ def strip_html(raw: str | None) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def is_noise_entry(title: str, summary: str = "") -> bool:
+def is_noise_entry(title: str, summary: str = "", url: str = "") -> bool:
     combined = f"{title} {summary}".lower()
-    return any(kw in combined for kw in NOISE_KEYWORDS)
+    if any(kw in combined for kw in NOISE_KEYWORDS):
+        return True
+    lowered_url = url.lower()
+    return any(part in lowered_url for part in NOISE_URL_PARTS)
 
 
 def classify_tag(text: str) -> str:
@@ -284,12 +466,22 @@ def infer_affected_assets(text: str) -> list[str]:
             matched.append(asset)
         if len(matched) >= 3:
             break
-    return matched or ["全球市场"]
+    return matched or ["美股"]
 
 
 def is_breaking_text(text: str) -> bool:
     lowered = text.lower()
     return any(kw in lowered for kw in BREAKING_KEYWORDS)
+
+
+def is_priority_text(text: str) -> bool:
+    lowered = text.lower()
+    return any(kw in lowered for kw in PRIORITY_KEYWORDS)
+
+
+def make_item_key(url: str, title: str) -> str:
+    norm_title = re.sub(r"[\W_]+", "", title.lower())
+    return hashlib.sha1(f"{url}|{norm_title}".encode("utf-8")).hexdigest()[:12]
 
 
 def parse_pub_date(raw: str | None) -> tuple[float, str]:
@@ -368,7 +560,7 @@ def fetch_nyfed_rmp_items() -> list[dict[str, Any]]:
     rmp_restarted = False
     if len(schedule_rows) >= 2:
         prev_period, prev_plan = schedule_rows[1]
-        prev_context = f" Previous ({prev_period}): {prev_plan}"
+        prev_context = f" Previous period ({prev_period}): {prev_plan}"
         latest_has_rmp = (
             "reserve management purchases" in latest_plan.lower()
             and "no reserve management purchases" not in latest_plan.lower()
@@ -376,25 +568,45 @@ def fetch_nyfed_rmp_items() -> list[dict[str, Any]]:
         prev_no_rmp = "no reserve management purchases" in prev_plan.lower()
         rmp_restarted = latest_has_rmp and prev_no_rmp
 
+    # The plan is static for a month: date it by the start of its period so it
+    # ages out instead of looking brand new on every run
     now = datetime.now(BEIJING_TZ)
+    published = now
+    start_match = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", latest_period)
+    if start_match:
+        month, day, year = (int(g) for g in start_match.groups())
+        try:
+            period_start = datetime(year, month, day, 13, 0, tzinfo=timezone.utc)
+            published = min(now, period_start.astimezone(BEIJING_TZ))
+        except ValueError:
+            pass
+    if (now - published).total_seconds() > NYFED_MAX_AGE_HOURS * 3600:
+        return []
+
     prefix = (
         "NY Fed Restarts RMP"
         if rmp_restarted
         else "NY Fed Monthly Treasury/RMP Plan"
     )
-    # Keep exact dollar figures inside title so title-only AI input preserves liquidity amounts
     concise_plan = re.sub(r"\s+over the noted monthly period\.?", "", latest_plan, flags=re.I)
-    title = f"{prefix} ({latest_period}): {concise_plan}"
-    summary = f"Period {latest_period}: {latest_plan}{prev_context}"
+    title = f"{prefix} ({latest_period}): {concise_plan}"[:220]
+    body = (
+        f"New York Fed open market desk operating plan for {latest_period}: {latest_plan}"
+        f"{prev_context} Reserve management purchases (RMP) are outright Treasury purchases "
+        "that add reserves (cash) to the banking system."
+    )
 
     return [
         {
-            "title": title[:220],
-            "summary": summary[:420],
+            "key": make_item_key(NYFED_RMP_URL, title),
+            "feed": "nyfed_rmp",
+            "title": title,
+            "summary": body[:420],
+            "body": body,
             "source": "Federal Reserve Bank of New York",
             "url": NYFED_RMP_URL,
-            "published_at": now.strftime("%m-%d %H:%M"),
-            "ts": now.timestamp(),
+            "published_at": published.strftime("%m-%d %H:%M"),
+            "ts": published.timestamp(),
             "tag": "宏观",
             "is_breaking": True,
             "priority": True,
@@ -402,9 +614,17 @@ def fetch_nyfed_rmp_items() -> list[dict[str, Any]]:
     ]
 
 
-def fetch_rss_items(url: str, default_source: str, max_items: int = 10) -> list[dict[str, Any]]:
+def fetch_rss_items(
+    url: str,
+    default_source: str,
+    feed_name: str = "",
+    max_items: int = 10,
+    max_age_hours: int = 48,
+) -> list[dict[str, Any]]:
     xml_bytes = http_get_bytes(url, timeout=15)
     root = ET.fromstring(xml_bytes)
+    oldest_ts = time.time() - max_age_hours * 3600
+    is_google_news = "news.google.com" in url
 
     items: list[dict[str, Any]] = []
     nodes = root.findall(".//item")
@@ -420,13 +640,17 @@ def fetch_rss_items(url: str, default_source: str, max_items: int = 10) -> list[
             link_el = node.find(f"{ns}link")
             link = (link_el.attrib.get("href", "") if link_el is not None else "").strip()
             pub_date = node.findtext(f"{ns}updated") or node.findtext(f"{ns}published")
-            raw_desc = node.findtext(f"{ns}summary") or node.findtext(f"{ns}content") or ""
+            raw_desc = node.findtext(f"{ns}content") or node.findtext(f"{ns}summary") or ""
             raw_source = None
         else:
             raw_title = node.findtext("title") or ""
             link = (node.findtext("link") or "").strip()
             pub_date = node.findtext("pubDate") or node.findtext("{http://purl.org/dc/elements/1.1/}date")
-            raw_desc = node.findtext("description") or ""
+            raw_desc = (
+                node.findtext("{http://purl.org/rss/1.0/modules/content/}encoded")
+                or node.findtext("description")
+                or ""
+            )
             source_el = node.find("source")
             raw_source = source_el.text if source_el is not None else None
 
@@ -434,27 +658,35 @@ def fetch_rss_items(url: str, default_source: str, max_items: int = 10) -> list[
         if not title or len(title) < 8 or not link:
             continue
 
-        summary = strip_html(raw_desc)
-        if summary.lower().startswith(title.lower()[:40]):
-            summary = summary[len(title) :].strip(" -|:")
-        summary = summary[:200]
+        # Google News descriptions are just a list of related headlines, not article text
+        body = "" if is_google_news else strip_html(raw_desc)
+        if body.lower().startswith(title.lower()[:40]):
+            body = body[len(title) :].strip(" -|:")
+        body = body[:MAX_BODY_CHARS]
+        summary = body[:200]
 
-        if is_noise_entry(title, summary):
+        if is_noise_entry(title, summary, link):
             continue
 
         ts, display_time = parse_pub_date(pub_date)
+        if ts < oldest_ts:
+            continue
+
         combined_text = f"{title} {summary}"
         items.append(
             {
+                "key": make_item_key(link, title),
+                "feed": feed_name,
                 "title": title,
                 "summary": summary,
+                "body": body,
                 "source": source,
                 "url": link,
                 "published_at": display_time,
                 "ts": ts,
                 "tag": classify_tag(combined_text),
                 "is_breaking": is_breaking_text(combined_text),
-                "priority": default_source == "Federal Reserve",
+                "priority": default_source == "Federal Reserve" and is_priority_text(title),
             }
         )
     return items
@@ -475,10 +707,17 @@ def collect_raw_items() -> list[dict[str, Any]]:
         print(f"Warning: failed to fetch NY Fed RMP page: {exc}")
 
     # 2. Primary English RSS feeds
-    for feed_name, default_source, url, max_items in RSS_FEEDS:
+    for feed_name, default_source, url, max_items, max_age_hours, _cap in RSS_FEEDS:
         try:
-            fetched = fetch_rss_items(url, default_source, max_items=max_items)
-            print(f"Fetched {len(fetched)} items from {feed_name}")
+            fetched = fetch_rss_items(
+                url,
+                default_source,
+                feed_name=feed_name,
+                max_items=max_items,
+                max_age_hours=max_age_hours,
+            )
+            with_text = sum(1 for e in fetched if len(e["body"]) >= MIN_BODY_CHARS)
+            print(f"Fetched {len(fetched)} items from {feed_name} ({with_text} with article text)")
             for entry in fetched:
                 norm_key = re.sub(r"[\W_]+", "", entry["title"].lower())[:36]
                 if not norm_key or norm_key in seen_keys:
@@ -488,14 +727,168 @@ def collect_raw_items() -> list[dict[str, Any]]:
         except Exception as exc:
             print(f"Warning: failed to fetch RSS feed {feed_name}: {exc}")
 
+    # Central-bank releases stay on top for as long as their feed keeps them
     raw_items.sort(
-        key=lambda x: (
-            1 if x.get("priority") else 0,
-            x["ts"] + (3600 if x.get("is_breaking") else 0),
-        ),
+        key=lambda x: (1 if x.get("priority") else 0, _candidate_rank(x)),
         reverse=True,
     )
     return raw_items
+
+
+def _candidate_rank(item: dict[str, Any]) -> float:
+    bonus_hours = 0
+    if item.get("is_breaking"):
+        bonus_hours += 2
+    if len(item.get("body") or "") >= MIN_BODY_CHARS:
+        bonus_hours += 2
+    return item["ts"] + bonus_hours * 3600
+
+
+def select_candidates(
+    raw_items: list[dict[str, Any]],
+    max_items: int = MAX_AI_CANDIDATES,
+) -> list[dict[str, Any]]:
+    """Cap each feed so one prolific source cannot crowd out the rest."""
+    caps = {name: cap for name, _src, _url, _max, _age, cap in RSS_FEEDS}
+    used: dict[str, int] = {}
+    candidates: list[dict[str, Any]] = []
+    for item in raw_items:
+        feed = item.get("feed") or ""
+        if used.get(feed, 0) >= caps.get(feed, max_items):
+            continue
+        used[feed] = used.get(feed, 0) + 1
+        candidates.append(item)
+        if len(candidates) >= max_items:
+            break
+    return candidates
+
+
+def candidates_signature(candidates: list[dict[str, Any]]) -> str:
+    joined = "|".join(sorted(item["key"] for item in candidates))
+    return hashlib.sha1(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def extract_article_text(html: str) -> str:
+    scope = html
+    fed_match = re.search(r'<div[^>]+id="article"[^>]*>(.*)', html, flags=re.S | re.I)
+    if fed_match:
+        scope = fed_match.group(1)
+    else:
+        article_match = re.search(r"<article\b[^>]*>(.*?)</article>", html, flags=re.S | re.I)
+        if article_match:
+            scope = article_match.group(1)
+    paragraphs = [
+        strip_html(p) for p in re.findall(r"<p\b[^>]*>(.*?)</p>", scope, flags=re.S | re.I)
+    ]
+    return " ".join(p for p in paragraphs if len(p) >= 40)[:MAX_BODY_CHARS]
+
+
+def ensure_article_body(item: dict[str, Any]) -> None:
+    """Best-effort fetch of the article page when the feed carried no usable text."""
+    if len(item.get("body") or "") >= MIN_BODY_CHARS:
+        return
+    host = urlparse(item["url"]).netloc.lower()
+    if any(host == blocked or host.endswith("." + blocked) for blocked in NO_ARTICLE_FETCH_HOSTS):
+        return
+    try:
+        html = http_get_bytes(item["url"], timeout=10).decode("utf-8", errors="ignore")
+        text = extract_article_text(html)
+    except Exception as exc:
+        print(f"Info: no article text for {item['url'][:80]} ({exc})")
+        return
+
+    # Guard against consent walls / error pages that have nothing to do with the story
+    title_words = set(re.findall(r"[a-z]{5,}", item["title"].lower()))
+    lowered_text = text.lower()
+    overlap = sum(1 for word in title_words if word in lowered_text)
+    if len(text) >= MIN_BODY_CHARS and overlap >= min(2, len(title_words)):
+        item["body"] = text
+
+
+def condense_body(text: str, budget: int = EXPLAIN_TEXT_CHARS) -> str:
+    """Keep the lead plus the sentences that carry numbers, within `budget` chars."""
+    if len(text) <= budget:
+        return text
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    keep: set[int] = set()
+    used = 0
+    passes = (
+        lambda idx, sentence: idx < 2,
+        lambda idx, sentence: bool(re.search(r"\d", sentence)),
+        lambda idx, sentence: True,
+    )
+    for wanted in passes:
+        for idx, sentence in enumerate(sentences):
+            if idx in keep or not wanted(idx, sentence):
+                continue
+            if used + len(sentence) + 1 > budget:
+                continue
+            keep.add(idx)
+            used += len(sentence) + 1
+    if not keep:
+        return text[:budget]
+    return " ".join(sentences[i] for i in sorted(keep))
+
+
+def _round_num(value: float) -> float:
+    return round(value, 6)
+
+
+def source_number_set(text: str) -> set[float]:
+    """Every number stated in the source text, raw and scaled by its unit word."""
+    lowered = text.lower()
+    values: set[float] = set()
+
+    for whole, num, den in re.findall(r"(\d+)-(\d+)/(\d+)", lowered):
+        if int(den):
+            values.add(_round_num(int(whole) + int(num) / int(den)))
+    for num, den in re.findall(r"(?<![\d/])(\d+)/(\d+)(?![\d/])", lowered):
+        if int(den):
+            values.add(_round_num(int(num) / int(den)))
+
+    for match in _SOURCE_NUM_RE.finditer(lowered):
+        try:
+            number = float(match.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        values.add(_round_num(number))
+        unit = match.group(2)
+        if unit:
+            values.add(_round_num(number * _EN_MULTIPLIERS[unit]))
+
+    for word, number in _WORD_NUMBERS.items():
+        if re.search(rf"\b{word}\b", lowered):
+            values.add(_round_num(number))
+    return values
+
+
+def is_fact_grounded(value: str, source_values: set[float]) -> bool:
+    """True when every number in a fact value can be traced back to the source text."""
+    lowered = value.lower()
+    matches = list(_FACT_NUM_RE.finditer(lowered))
+    if not matches:
+        return False
+    is_basis_points = "基点" in lowered or "bp" in lowered
+    is_percent = "%" in lowered or "百分" in lowered
+
+    for match in matches:
+        if match.group(3):
+            continue
+        try:
+            number = float(match.group(1).replace(",", ""))
+        except ValueError:
+            return False
+        candidates = {number}
+        unit = match.group(2)
+        if unit:
+            candidates.add(number * (_ZH_MULTIPLIERS.get(unit) or _EN_MULTIPLIERS.get(unit, 1)))
+        if is_basis_points:
+            candidates.add(number / 100)
+        if is_percent:
+            candidates.add(number * 100)
+        if not any(_round_num(c) in source_values for c in candidates):
+            return False
+    return True
 
 
 def _extract_json_block(text: str) -> Any:
@@ -513,31 +906,235 @@ def _extract_json_block(text: str) -> Any:
         raise
 
 
-def normalize_ai_item(
-    item: dict[str, Any],
-    id_to_raw: dict[int, dict[str, Any]],
-) -> dict[str, Any] | None:
-    title_zh = str(item.get("title_zh") or item.get("title") or "").strip()
-    if not title_zh:
+def _rate_limit_wait_seconds(headers: Any, body: str) -> float | None:
+    """Seconds to wait before retrying a 429, or None when the limit is a daily quota."""
+    if re.search(r"per day|\(TPD\)|\(RPD\)", body, flags=re.I):
+        return None
+    wait: float | None = None
+    try:
+        wait = float(headers.get("retry-after"))
+    except (TypeError, ValueError):
+        match = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", body)
+        if match:
+            wait = int(match.group(1) or 0) * 60 + float(match.group(2))
+    if wait is None:
+        wait = 30.0
+    if wait > MAX_RATE_LIMIT_WAIT_SECONDS:
+        return None
+    return wait + 1.0
+
+
+def call_llm_json(
+    api_key: str,
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int,
+    label: str,
+) -> Any | None:
+    """Run one JSON-mode chat completion, walking the Groq fallback models on failure."""
+    endpoint = os.environ.get("LLM_BASE_URL", "").strip() or DEFAULT_LLM_BASE_URL
+    primary_model = os.environ.get("LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    is_groq = "groq.com" in endpoint
+    models_to_try = [primary_model]
+    if is_groq:
+        for fallback_model in GROQ_FALLBACK_MODELS:
+            if fallback_model not in models_to_try:
+                models_to_try.append(fallback_model)
+
+    est_tokens = int((len(system_prompt) + len(user_prompt)) / 2.2)
+    for model_name in models_to_try:
+        use_groq_options = is_groq
+        waits = 0
+        while True:
+            payload: dict[str, Any] = {
+                "model": model_name,
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if use_groq_options:
+                payload["max_completion_tokens"] = max_tokens
+                payload["reasoning_effort"] = "low"
+
+            print(
+                f"[{label}] Calling LLM ({model_name}) with {len(user_prompt)} chars "
+                f"(~{est_tokens} est prompt tokens)..."
+            )
+            try:
+                resp = requests.post(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=90,
+                )
+            except requests.exceptions.RequestException as exc:
+                print(f"ERROR: [{label}] LLM request exception on {model_name}: {exc}")
+                break
+
+            status_code, raw_body = resp.status_code, resp.text
+            if status_code == 200:
+                try:
+                    data = json.loads(raw_body)
+                    text_out = str(
+                        (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                    ).strip()
+                    if not text_out:
+                        raise ValueError("empty message content")
+                    return _extract_json_block(text_out)
+                except Exception as exc:
+                    print(
+                        f"ERROR: [{label}] unusable LLM output from {model_name}: {exc} | "
+                        f"body={raw_body[:300]}"
+                    )
+                    break
+
+            if status_code == 400 and use_groq_options:
+                print(
+                    f"WARN: [{label}] HTTP 400 on {model_name} ({raw_body[:200]}); "
+                    "retrying without Groq-specific options..."
+                )
+                use_groq_options = False
+                continue
+
+            if status_code == 429 and waits < 2:
+                wait_seconds = _rate_limit_wait_seconds(resp.headers, raw_body)
+                if wait_seconds is not None:
+                    waits += 1
+                    print(
+                        f"WARN: [{label}] per-minute rate limit on {model_name}; "
+                        f"waiting {wait_seconds:.0f}s..."
+                    )
+                    time.sleep(wait_seconds)
+                    continue
+
+            print(f"ERROR: [{label}] LLM HTTP {status_code} on {model_name} | body={raw_body[:300]}")
+            break
+
+    return None
+
+
+def select_picks(
+    candidates: list[dict[str, Any]],
+    api_key: str,
+) -> list[dict[str, Any]] | None:
+    """Stage 1: let the LLM choose which candidates are worth explaining."""
+    id_to_raw: dict[int, dict[str, Any]] = {}
+    packed_list: list[dict[str, Any]] = []
+    running_chars = 2
+    for idx, item in enumerate(candidates, start=1):
+        body = item.get("body") or ""
+        compact = {
+            "id": idx,
+            "title": item["title"][: 220 if item.get("priority") else 140],
+            "src": item["source"][:30],
+            "time": item["published_at"],
+            "has_text": len(body) >= MIN_BODY_CHARS,
+            "hint": body[:110],
+        }
+        serialized = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        if packed_list and running_chars + len(serialized) + 1 > SELECT_INPUT_CHARS:
+            break
+        packed_list.append(compact)
+        id_to_raw[idx] = item
+        running_chars += len(serialized) + 1
+
+    user_prompt = (
+        "以下是最新的英文财经新闻候选，请按规则挑选并返回 JSON（必须包含 picks 数组）：\n"
+        + json.dumps(packed_list, ensure_ascii=False, separators=(",", ":"))
+    )
+    parsed = call_llm_json(api_key, SELECT_SYSTEM_PROMPT, user_prompt, SELECT_MAX_TOKENS, "select")
+    raw_picks = parsed.get("picks") if isinstance(parsed, dict) else parsed
+    if not isinstance(raw_picks, list):
         return None
 
-    # Resolve original URL & metadata via integer id (fallback to direct url if present)
-    raw_ref: dict[str, Any] | None = None
-    raw_id = item.get("id")
-    if raw_id is not None:
+    picks: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    for entry in raw_picks:
+        if not isinstance(entry, dict):
+            continue
         try:
-            raw_ref = id_to_raw.get(int(raw_id))
+            raw_id = int(entry.get("id"))
         except (TypeError, ValueError):
-            raw_ref = None
+            continue
+        raw_ref = id_to_raw.get(raw_id)
+        if raw_ref is None or raw_id in seen_ids:
+            continue
+        seen_ids.add(raw_id)
 
-    url = str((raw_ref or {}).get("url") or item.get("url") or "").strip()
-    if not url or not url.startswith(("http://", "https://")):
+        tag = str(entry.get("tag") or raw_ref.get("tag") or "宏观").strip()
+        if tag == "A股/港股":
+            tag = "A股港股"
+        if tag not in ALLOWED_TAGS:
+            tag = raw_ref.get("tag") if raw_ref.get("tag") in ALLOWED_TAGS else "宏观"
+        picks.append({**raw_ref, "tag": tag, "is_breaking": bool(entry.get("is_breaking", False))})
+        if len(picks) >= MAX_PICKS:
+            break
+
+    print(f"[select] LLM picked {len(picks)} of {len(id_to_raw)} candidates")
+    return picks or None
+
+
+def _clean_text(value: Any, max_chars: int) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    return text[:max_chars]
+
+
+def _normalize_assets(raw_assets: Any, fallback_text: str) -> list[str]:
+    if isinstance(raw_assets, str):
+        raw_assets = re.split(r"[,，、]", raw_assets)
+    assets: list[str] = []
+    for raw in raw_assets if isinstance(raw_assets, list) else []:
+        name = str(raw).strip()
+        name = ASSET_ALIASES.get(name.lower(), name)
+        if name in ALLOWED_ASSETS and name not in assets:
+            assets.append(name)
+    return assets[:3] or infer_affected_assets(fallback_text)[:3]
+
+
+def normalize_explained_item(
+    entry: dict[str, Any],
+    raw: dict[str, Any],
+) -> dict[str, Any] | None:
+    title_zh = _clean_text(entry.get("title_zh") or entry.get("title"), 40)
+    takeaway = _clean_text(entry.get("takeaway"), 60)
+    if not title_zh or not takeaway:
         return None
 
-    summary_zh = str(item.get("summary_zh") or "").strip()
-    ai_verdict = str(item.get("ai_verdict") or "").strip()
+    source_text = f"{raw['title']} {raw.get('body') or ''}"
+    source_values = source_number_set(source_text)
 
-    impact = str(item.get("impact") or "中性").strip()
+    facts: list[dict[str, str]] = []
+    dropped: list[str] = []
+    for fact in entry.get("facts") if isinstance(entry.get("facts"), list) else []:
+        if not isinstance(fact, dict):
+            continue
+        label = _clean_text(fact.get("label"), 16)
+        value = _clean_text(fact.get("value"), 22)
+        if not label or not value:
+            continue
+        if is_fact_grounded(value, source_values):
+            facts.append({"label": label, "value": value})
+        else:
+            dropped.append(f"{label}={value}")
+    if dropped:
+        print(f"WARN: dropped unverifiable fact(s) for '{title_zh}': {'; '.join(dropped)}")
+
+    raw_logic = entry.get("logic")
+    if isinstance(raw_logic, str):
+        raw_logic = re.split(r"\s*(?:→|->|=>|；|;|\n)\s*", raw_logic)
+    logic = [
+        re.sub(r"^\s*(?:\d+[.、)）]|[①②③④])\s*", "", _clean_text(step, 60))
+        for step in (raw_logic if isinstance(raw_logic, list) else [])
+    ]
+    logic = [step for step in logic if step][:4]
+
+    impact = str(entry.get("impact") or "中性").strip()
     if impact not in ALLOWED_IMPACTS:
         if "利好" in impact:
             impact = "偏利好"
@@ -546,194 +1143,76 @@ def normalize_ai_item(
         else:
             impact = "中性"
 
-    tag = str(item.get("tag") or (raw_ref or {}).get("tag") or "宏观").strip()
-    if tag == "A股/港股":
-        tag = "A股港股"
-    if tag not in ALLOWED_TAGS:
-        tag = "宏观"
-
-    raw_assets = item.get("affected_assets")
-    if isinstance(raw_assets, list):
-        affected_assets = [str(a).strip() for a in raw_assets if str(a).strip()][:5]
-    elif isinstance(raw_assets, str) and raw_assets.strip():
-        affected_assets = [a.strip() for a in re.split(r"[,，、/]", raw_assets) if a.strip()][:5]
-    else:
-        affected_assets = ["全球市场"]
-
-    source = str(item.get("source") or (raw_ref or {}).get("source") or "Global Markets").strip()
-    published_at = str(item.get("published_at") or (raw_ref or {}).get("published_at") or "").strip()
-
+    what = _clean_text(entry.get("what") or entry.get("summary_zh"), 90)
     return {
+        "key": raw["key"],
         "title": title_zh,
         "title_zh": title_zh,
-        "summary_zh": summary_zh,
-        "ai_verdict": ai_verdict,
+        "what": what,
+        "facts": facts[:4],
+        "logic": logic,
+        "takeaway": takeaway,
+        # Legacy fields read by app versions <= 3.1
+        "summary_zh": what,
+        "ai_verdict": "；".join(logic + [f"结论：{takeaway}"]),
         "impact": impact,
-        "affected_assets": affected_assets,
-        "is_breaking": bool(item.get("is_breaking", False)),
-        "tag": tag,
-        "source": source,
-        "published_at": published_at,
-        "url": url,
+        "affected_assets": _normalize_assets(entry.get("affected_assets"), source_text[:400]),
+        "is_breaking": bool(raw.get("is_breaking", False)),
+        "tag": raw.get("tag") if raw.get("tag") in ALLOWED_TAGS else "宏观",
+        "source": raw["source"],
+        "published_at": raw["published_at"],
+        "ts": int(raw["ts"]),
+        "url": raw["url"],
+        "has_source_text": len(raw.get("body") or "") >= MIN_BODY_CHARS,
     }
 
 
-def _pack_candidates_within_budget(
-    raw_items: list[dict[str, Any]],
-    max_items: int = MAX_AI_CANDIDATES,
-    max_chars: int = MAX_USER_INPUT_CHARS,
-) -> tuple[dict[int, dict[str, Any]], str]:
-    """
-    Pack at most 25 raw items containing ONLY id + title + source + published_at
-    so total prompt size stays comfortably under 3000 tokens (avoiding HTTP 413).
-    """
-    id_to_raw: dict[int, dict[str, Any]] = {}
-    packed_list: list[dict[str, Any]] = []
-    running_chars = 2  # []
-
-    for idx, item in enumerate(raw_items[:max_items], start=1):
-        title_cap = 220 if item.get("priority") else 140
-        compact = {
-            "id": idx,
-            "title": item["title"][:title_cap],
-            "source": item["source"][:40],
-            "published_at": item["published_at"],
-        }
-        serialized = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
-        if packed_list and running_chars + len(serialized) + 1 > max_chars:
-            break
-        packed_list.append(compact)
-        id_to_raw[idx] = item
-        running_chars += len(serialized) + 1
-
-    return id_to_raw, json.dumps(packed_list, ensure_ascii=False, separators=(",", ":"))
-
-
-def _call_llm_once(
-    endpoint: str,
+def explain_picks(
+    picks: list[dict[str, Any]],
     api_key: str,
-    model_name: str,
-    user_prompt: str,
-) -> tuple[int, str]:
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": model_name,
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": AI_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    resp = requests.post(
-        endpoint,
-        headers=headers,
-        json=payload,
-        timeout=60,
-    )
-    return resp.status_code, resp.text
+) -> dict[str, dict[str, Any]]:
+    """Stage 2: explain each pick from its article text. Returns {item key: analysis}."""
+    explained: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(picks), EXPLAIN_BATCH_SIZE):
+        batch = picks[start : start + EXPLAIN_BATCH_SIZE]
+        for item in batch:
+            ensure_article_body(item)
 
-
-def analyze_with_llm(
-    raw_items: list[dict[str, Any]],
-    api_key: str,
-) -> list[dict[str, Any]] | None:
-    if not api_key or requests is None or not raw_items:
-        return None
-
-    id_to_raw, compact_json = _pack_candidates_within_budget(raw_items)
-    if not id_to_raw:
-        return None
-
-    endpoint = os.environ.get("LLM_BASE_URL", "").strip() or DEFAULT_LLM_BASE_URL
-    primary_model = os.environ.get("LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
-    user_prompt = (
-        "以下是最新的英文一手宏观与财经新闻列表（仅含 id、title、source、published_at），"
-        "请精选 Top 8~12 条核心情报并输出结构化 JSON（必须包含 items 数组）：\n"
-        + compact_json
-    )
-
-    est_tokens = int((len(AI_SYSTEM_PROMPT) + len(user_prompt)) / 3.2)
-    models_to_try = [primary_model]
-    if "groq.com" in endpoint:
-        for fm in GROQ_FALLBACK_MODELS:
-            if fm not in models_to_try:
-                models_to_try.append(fm)
-
-    for attempt_idx, model_name in enumerate(models_to_try):
-        print(
-            f"Calling LLM ({model_name} @ {endpoint}) with {len(id_to_raw)} items "
-            f"({len(user_prompt)} chars, ~{est_tokens} est tokens)..."
+        id_to_raw = {idx: item for idx, item in enumerate(batch, start=1)}
+        packed = [
+            {
+                "id": idx,
+                "title": item["title"][:220],
+                "source": item["source"][:40],
+                "text": condense_body(item.get("body") or ""),
+            }
+            for idx, item in id_to_raw.items()
+        ]
+        user_prompt = (
+            "请逐条解读下面的新闻并返回 JSON（必须包含 items 数组，每个输入 id 对应一条）：\n"
+            + json.dumps(packed, ensure_ascii=False, separators=(",", ":"))
         )
-        try:
-            status_code, raw_body = _call_llm_once(
-                endpoint, api_key, model_name, user_prompt
-            )
-            if status_code in (400, 404, 429, 503) and attempt_idx + 1 < len(models_to_try):
-                print(
-                    f"WARN: LLM HTTP {status_code} on {model_name} ({raw_body[:200]}); "
-                    f"retrying with fallback model {models_to_try[attempt_idx + 1]}..."
-                )
+        parsed = call_llm_json(
+            api_key, EXPLAIN_SYSTEM_PROMPT, user_prompt, EXPLAIN_MAX_TOKENS, "explain"
+        )
+        raw_list = parsed.get("items") if isinstance(parsed, dict) else parsed
+        if not isinstance(raw_list, list):
+            print(f"ERROR: [explain] batch starting at {start} returned no items")
+            continue
+
+        for entry in raw_list:
+            if not isinstance(entry, dict):
                 continue
-            if status_code != 200:
-                print(
-                    f"ERROR: LLM HTTP {status_code} ({model_name}) | "
-                    f"body={raw_body[:500]}"
-                )
-                return None
-
-            data = json.loads(raw_body)
-            choices = data.get("choices") or []
-            if not choices:
-                print(f"ERROR: LLM returned empty choices | body={raw_body[:500]}")
-                return None
-
-            text_out = str(choices[0].get("message", {}).get("content") or "").strip()
-            if not text_out:
-                print(f"ERROR: LLM returned empty message content | body={raw_body[:500]}")
-                return None
-
-            parsed = _extract_json_block(text_out)
-            raw_list = parsed.get("items") if isinstance(parsed, dict) else parsed
-            if not isinstance(raw_list, list):
-                print(f"ERROR: LLM JSON missing items list | content={text_out[:500]}")
-                return None
-
-            normalized: list[dict[str, Any]] = []
-            for entry in raw_list:
-                if not isinstance(entry, dict):
-                    continue
-                norm = normalize_ai_item(entry, id_to_raw)
-                if norm is not None:
-                    normalized.append(norm)
-
-            if normalized:
-                print(
-                    f"LLM ({model_name}) distilled {len(id_to_raw)} items "
-                    f"-> {len(normalized)} core intel items"
-                )
-                return normalized[:12]
-
-            print(f"ERROR: LLM returned 0 valid items after normalization | content={text_out[:500]}")
-            return None
-        except requests.exceptions.RequestException as exc:
-            resp_obj = getattr(exc, "response", None)
-            if resp_obj is not None:
-                print(
-                    f"ERROR: LLM request exception HTTP {resp_obj.status_code} | "
-                    f"body={resp_obj.text[:500]}"
-                )
-            else:
-                print(f"ERROR: LLM request exception: {exc}")
-            return None
-        except Exception as exc:
-            print(f"ERROR: LLM processing failed: {exc}")
-            return None
-
-    return None
+            try:
+                raw_ref = id_to_raw.get(int(entry.get("id")))
+            except (TypeError, ValueError):
+                raw_ref = None
+            if raw_ref is None:
+                continue
+            normalized = normalize_explained_item(entry, raw_ref)
+            if normalized is not None:
+                explained[raw_ref["key"]] = normalized
+    return explained
 
 
 def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> list[dict[str, Any]]:
@@ -742,8 +1221,13 @@ def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> li
         combined = f"{entry['title']} {entry.get('summary', '')}"
         fallback.append(
             {
+                "key": entry["key"],
                 "title": entry["title"],
                 "title_zh": entry["title"],
+                "what": entry.get("summary") or "",
+                "facts": [],
+                "logic": [],
+                "takeaway": "",
                 "summary_zh": entry.get("summary") or "未启用 AI 解读，当前展示英文一手原始快讯。",
                 "ai_verdict": "",
                 "impact": "中性",
@@ -752,50 +1236,103 @@ def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> li
                 "tag": entry.get("tag") if entry.get("tag") in ALLOWED_TAGS else "宏观",
                 "source": entry["source"],
                 "published_at": entry["published_at"],
+                "ts": int(entry["ts"]),
                 "url": entry["url"],
+                "has_source_text": False,
             }
         )
     return fallback
 
 
-def build_news_payload(limit: int = 12) -> dict[str, Any]:
+def build_news_payload(
+    previous: dict[str, Any] | None = None,
+    limit: int = MAX_PICKS,
+) -> dict[str, Any] | None:
+    """
+    Build the news payload. Returns None when the previous payload should be kept
+    as-is (nothing new to analyse, or the LLM failed and older analyses still exist).
+    """
     raw_items = collect_raw_items()
+    candidates = select_candidates(raw_items)
+    signature = candidates_signature(candidates)
     api_key = os.environ.get("LLM_API_KEY", "").strip()
 
-    ai_items: list[dict[str, Any]] | None = None
-    if api_key:
-        print(f"LLM_API_KEY detected (len={len(api_key)}); invoking OpenAI-compatible LLM...")
-        ai_items = analyze_with_llm(raw_items, api_key)
-    else:
+    reusable = (
+        previous
+        if previous
+        and previous.get("engine") == ENGINE_VERSION
+        and previous.get("ai_enabled")
+        and previous.get("items")
+        else None
+    )
+    force = os.environ.get("NEWS_FORCE", "").strip().lower() not in ("", "0", "false")
+
+    ai_items: list[dict[str, Any]] = []
+    if not api_key or requests is None:
         print("Info: LLM_API_KEY not set; gracefully degrading to raw English primary feed.")
+    elif not candidates:
+        print("Warning: no fresh candidates collected from any source.")
+    elif reusable and not force and reusable.get("candidates_sig") == signature:
+        print("No new candidates since the last run; keeping the existing analyses.")
+        return None
+    else:
+        print(f"LLM_API_KEY detected (len={len(api_key)}); running select -> explain pipeline...")
+        picks = select_picks(candidates, api_key) or []
+        cache = {
+            item["key"]: item
+            for item in (reusable or {}).get("items", [])
+            if isinstance(item, dict) and item.get("key")
+        }
+        to_explain = [p for p in picks if force or p["key"] not in cache]
+        print(
+            f"{len(picks) - len(to_explain)} pick(s) reuse a cached analysis, "
+            f"{len(to_explain)} need a new one"
+        )
+        explained = explain_picks(to_explain, api_key) if to_explain else {}
+        for pick in picks:
+            analysis = explained.get(pick["key"]) or cache.get(pick["key"])
+            if analysis is None:
+                continue
+            ai_items.append({**analysis, "tag": pick["tag"], "is_breaking": pick["is_breaking"]})
 
     if ai_items:
         final_items = ai_items[:limit]
         ai_enabled = True
+    elif reusable:
+        print("WARN: AI pipeline produced nothing this run; keeping the previous analyses.")
+        return None
     else:
-        final_items = build_fallback_items(raw_items, limit=max(limit, 15))
+        final_items = build_fallback_items(raw_items, limit=12)
         ai_enabled = False
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     return {
-        "engine": "v3.1-groq-llm",
+        "engine": ENGINE_VERSION,
         "ai_enabled": ai_enabled,
         "updated_at": updated_at,
         "raw_count": len(raw_items),
         "count": len(final_items),
+        "candidates_sig": signature,
         "items": final_items,
     }
 
 
 def main() -> None:
     access_key = os.environ.get("APP_ACCESS_KEY", "").strip()
-    payload = build_news_payload(limit=12)
+    previous = read_payload_envelope(NEWS_OUTPUT_PATH, access_key)
+    payload = build_news_payload(previous)
+    if payload is None:
+        print(f"Left {NEWS_OUTPUT_PATH} unchanged")
+        return
+
     encrypted = write_payload_envelope(NEWS_OUTPUT_PATH, payload, access_key)
     mode = "encrypted (AES-256-GCM)" if encrypted else "plain envelope"
     ai_tag = "AI-curated" if payload["ai_enabled"] else "raw-fallback"
+    with_facts = sum(1 for item in payload["items"] if item.get("facts"))
     print(
         f"Successfully wrote {NEWS_OUTPUT_PATH} [{mode} | {ai_tag}] "
-        f"({payload['count']} items from {payload['raw_count']} raw)"
+        f"({payload['count']} items from {payload['raw_count']} raw, "
+        f"{with_facts} with verified source numbers)"
     )
 
 

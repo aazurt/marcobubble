@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ACCESS_KEY_STORAGE_KEY,
   APP_VERSION,
@@ -6,7 +6,7 @@ import {
   NEWS_URL,
   VERSION_URL
 } from './config';
-import WorldMapTab from './components/WorldMapTab';
+import HomeTab from './components/HomeTab';
 import MacroPulseTab from './components/MacroPulseTab';
 import AssetBubbleTab from './components/AssetBubbleTab';
 import NewsTab from './components/NewsTab';
@@ -21,7 +21,7 @@ import {
 } from './utils/notifications';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('map');
+  const [activeTab, setActiveTab] = useState('home');
   const [data, setData] = useState(null);
   const [newsData, setNewsData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -101,7 +101,7 @@ export default function App() {
         setIsEncrypted(true);
         setLocked(true);
         if (err.code === 'INVALID_ACCESS_KEY') {
-          setLockError('访问密钥不正确，请核对后重试。');
+          setLockError('密码不对，再试一次。');
         }
       } else {
         setError(`数据加载失败：${err.message}`);
@@ -129,7 +129,6 @@ export default function App() {
     fetchAllData('');
   };
 
-  const alerts = useMemo(() => evaluateAlerts(data), [data]);
   const hasSavedKey = Boolean(localStorage.getItem(ACCESS_KEY_STORAGE_KEY));
 
   if (locked) {
@@ -149,11 +148,6 @@ export default function App() {
           <div className="brand-row">
             <span className="brand-dot" />
             <h1 className="brand-title">MacroBubble</h1>
-            <span className="ver-pill">v{APP_VERSION}</span>
-            {isEncrypted && <span className="enc-pill">🔐 已加密</span>}
-          </div>
-          <div className="updated-time">
-            更新：{data?.updated_at || (loading ? '加载中...' : '--')}
           </div>
         </div>
 
@@ -193,27 +187,6 @@ export default function App() {
         </div>
       )}
 
-      {alerts.length > 0 && (
-        <div className="alert-banner" role="alert">
-          <div className="alert-banner-header">
-            <span className="alert-dot" />
-            <strong>异动警报 ({alerts.length})</strong>
-          </div>
-          <div className="alert-chips">
-            {alerts.map((a, idx) => (
-              <span
-                key={`${a.label}-${idx}`}
-                className={`alert-chip ${
-                  a.level === 'opportunity' ? 'alert-chip-green' : 'alert-chip-red'
-                }`}
-              >
-                {a.label} · {a.detail}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
       <main className="main-scroll">
         {error && (
           <div className="error-card">
@@ -232,36 +205,31 @@ export default function App() {
           <div className="loading-state">正在拉取最新监控数据...</div>
         )}
 
-        {data && activeTab === 'map' && (
-          <WorldMapTab
-            summary={data.summary}
-            regions={data.regions || []}
-            worldBubble={data.world_bubble || []}
-          />
+        {data && activeTab === 'home' && (
+          <HomeTab data={data} onNavigate={setActiveTab} />
         )}
 
         {data && activeTab === 'macro' && (
-          <MacroPulseTab
-            macroPulse={data.macro_pulse}
-            summary={data.summary}
-          />
+          <MacroPulseTab macroPulse={data.macro_pulse} />
         )}
 
         {data && activeTab === 'bubble' && (
           <AssetBubbleTab assets={data.world_bubble} />
         )}
 
-        {activeTab === 'news' && <NewsTab newsData={newsData} />}
+        {activeTab === 'news' && (newsData || !loading) && (
+          <NewsTab newsData={newsData} />
+        )}
       </main>
 
       <nav className="bottom-nav" aria-label="主导航">
         <button
           type="button"
-          className={`nav-item ${activeTab === 'map' ? 'active' : ''}`}
-          onClick={() => setActiveTab('map')}
+          className={`nav-item ${activeTab === 'home' ? 'active' : ''}`}
+          onClick={() => setActiveTab('home')}
         >
-          <span className="nav-icon">🌐</span>
-          <span className="nav-label">全球地图</span>
+          <span className="nav-icon">◎</span>
+          <span className="nav-label">结论</span>
         </button>
         <button
           type="button"
@@ -269,7 +237,7 @@ export default function App() {
           onClick={() => setActiveTab('macro')}
         >
           <span className="nav-icon">◉</span>
-          <span className="nav-label">宏观脉搏</span>
+          <span className="nav-label">钱松不松</span>
         </button>
         <button
           type="button"
@@ -277,15 +245,15 @@ export default function App() {
           onClick={() => setActiveTab('bubble')}
         >
           <span className="nav-icon">◈</span>
-          <span className="nav-label">资产泡沫</span>
+          <span className="nav-label">贵不贵</span>
         </button>
         <button
           type="button"
           className={`nav-item ${activeTab === 'news' ? 'active' : ''}`}
           onClick={() => setActiveTab('news')}
         >
-          <span className="nav-icon">⚡</span>
-          <span className="nav-label">突发快讯</span>
+          <span className="nav-icon">✦</span>
+          <span className="nav-label">大事</span>
         </button>
       </nav>
 
@@ -299,6 +267,8 @@ export default function App() {
         updateInfo={updateInfo}
         checkingUpdate={checkingUpdate}
         onCheckUpdate={runUpdateCheck}
+        dataUpdatedAt={data?.updated_at}
+        newsUpdatedAt={newsData?.updated_at}
       />
     </div>
   );

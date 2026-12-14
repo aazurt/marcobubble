@@ -13,6 +13,7 @@ permissions:
 jobs:
   fetch-news:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,6 +27,10 @@ jobs:
 
       - name: Install Python dependencies
         run: pip install requests cryptography
+
+      - name: Run news engine offline tests
+        working-directory: scripts
+        run: python -m unittest test_fetch_news
 
       - name: Fetch breaking news
         env:
@@ -44,5 +49,6 @@ jobs:
             echo "No changes in docs/news_data.enc"
           else
             git commit -m "chore(news): update AI macro breaking news [skip ci]"
+            git pull --rebase
             git push
           fi

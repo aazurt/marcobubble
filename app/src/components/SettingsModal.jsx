@@ -11,7 +11,9 @@ export default function SettingsModal({
   onClearKey,
   updateInfo,
   checkingUpdate,
-  onCheckUpdate
+  onCheckUpdate,
+  dataUpdatedAt,
+  newsUpdatedAt
 }) {
   const [newKey, setNewKey] = useState('');
   const [testMsg, setTestMsg] = useState('');
@@ -36,7 +38,7 @@ export default function SettingsModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 className="modal-title">设置与更新</h3>
+          <h3 className="modal-title">设置</h3>
           <button type="button" className="modal-close" onClick={onClose}>
             ✕
           </button>
@@ -47,6 +49,14 @@ export default function SettingsModal({
           <div className="settings-row">
             <span>当前版本</span>
             <span className="ver-pill">v{APP_VERSION}</span>
+          </div>
+          <div className="settings-row">
+            <span>行情数据更新于</span>
+            <span className="settings-value">{dataUpdatedAt || '--'}</span>
+          </div>
+          <div className="settings-row">
+            <span>新闻更新于</span>
+            <span className="settings-value">{newsUpdatedAt || '--'}</span>
           </div>
 
           {updateInfo?.hasUpdate ? (
@@ -83,23 +93,21 @@ export default function SettingsModal({
         </section>
 
         <section className="modal-section">
-          <div className="modal-section-title">匿名访问密钥（端到端加密）</div>
+          <div className="modal-section-title">访问密码</div>
           <div className="settings-hint">
-            当前数据状态：
-            <strong>{isEncrypted ? '已开启加密保护' : '未加密（公开模式）'}</strong>
-            。在 GitHub Secrets 配置 <code>APP_ACCESS_KEY</code> 后即自动启用加密。
+            数据{isEncrypted ? '已加密，只有输入密码才能看' : '未加密，任何人都能看'}。
           </div>
 
           <form onSubmit={handleKeySave} className="key-form">
             <input
               type="password"
               className="lock-input"
-              placeholder={hasSavedKey ? '输入新密钥以替换...' : '预先填入访问密钥...'}
+              placeholder={hasSavedKey ? '输入新密码' : '访问密码'}
               value={newKey}
               onChange={(e) => setNewKey(e.target.value)}
             />
             <button type="submit" className="secondary-action-btn" disabled={!newKey.trim()}>
-              保存密钥并刷新
+              保存并刷新
             </button>
           </form>
 
@@ -112,7 +120,7 @@ export default function SettingsModal({
                 onClose();
               }}
             >
-              清除本地密钥（锁定应用）
+              退出并清除密码
             </button>
           )}
         </section>

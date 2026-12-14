@@ -13,8 +13,8 @@ export async function ensureNotificationChannel() {
   try {
     await LocalNotifications.createChannel({
       id: ALERT_CHANNEL_ID,
-      name: '异动高优警报',
-      description: '宏观紧缩或资产过热/低估时的即时弹窗提醒',
+      name: '重要提醒',
+      description: '钱变紧，或者有资产太贵、变便宜时提醒你',
       importance: 5, // IMPORTANCE_HIGH -> heads-up banner on Android / HyperOS
       visibility: 1, // PUBLIC
       vibration: true,
@@ -34,8 +34,7 @@ export function evaluateAlerts(data) {
     alerts.push({
       type: 'macro',
       level: 'danger',
-      label: '宏观紧缩警报',
-      detail: `宏观脉搏仅 ${macroScore.toFixed(1)} 分（≤30）`
+      label: '市场上的钱很紧'
     });
   }
 
@@ -46,15 +45,13 @@ export function evaluateAlerts(data) {
       alerts.push({
         type: 'overheat',
         level: 'danger',
-        label: `${asset.name} (${asset.symbol}) 过热`,
-        detail: `泡沫分 ${asset.bubble_score.toFixed(1)}（≥75）`
+        label: `${asset.name}太贵了`
       });
     } else if (asset.bubble_score <= 25) {
       alerts.push({
         type: 'undervalued',
         level: 'opportunity',
-        label: `${asset.name} (${asset.symbol}) 低估`,
-        detail: `泡沫分 ${asset.bubble_score.toFixed(1)}（≤25）`
+        label: `${asset.name}便宜了`
       });
     }
   }
@@ -84,14 +81,13 @@ export async function maybeSendLocalNotification(data, alerts) {
       return;
     }
 
-    const summaryLines = alerts.map((a) => `${a.label}：${a.detail}`);
     await LocalNotifications.schedule({
       notifications: [
         {
           id: Math.floor(Date.now() % 2147483647),
           channelId: ALERT_CHANNEL_ID,
-          title: `MacroBubble 异动提醒 (${alerts.length}项)`,
-          body: summaryLines.join('；'),
+          title: 'MacroBubble 提醒',
+          body: alerts.map((a) => a.label).join('；'),
           schedule: { at: new Date(Date.now() + 500) },
           extra: { updated_at: data.updated_at }
         }
