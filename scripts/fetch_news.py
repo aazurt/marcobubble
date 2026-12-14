@@ -33,8 +33,12 @@ NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_LLM_MODEL = "llama-3.3-70b-versatile"
-FALLBACK_LLM_MODEL = "llama-3.1-8b-instant"
+DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
+GROQ_FALLBACK_MODELS = [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+]
 MAX_AI_CANDIDATES = 25
 # Keep total user payload well below 3000 tokens (including system prompt) to avoid HTTP 413
 MAX_USER_INPUT_CHARS = 5_000
@@ -654,8 +658,10 @@ def analyze_with_llm(
 
     est_tokens = int((len(AI_SYSTEM_PROMPT) + len(user_prompt)) / 3.2)
     models_to_try = [primary_model]
-    if "groq.com" in endpoint and primary_model != FALLBACK_LLM_MODEL:
-        models_to_try.append(FALLBACK_LLM_MODEL)
+    if "groq.com" in endpoint:
+        for fm in GROQ_FALLBACK_MODELS:
+            if fm not in models_to_try:
+                models_to_try.append(fm)
 
     for attempt_idx, model_name in enumerate(models_to_try):
         print(
@@ -666,10 +672,10 @@ def analyze_with_llm(
             status_code, raw_body = _call_llm_once(
                 endpoint, api_key, model_name, user_prompt
             )
-            if status_code == 429 and attempt_idx + 1 < len(models_to_try):
+            if status_code in (400, 404, 429, 503) and attempt_idx + 1 < len(models_to_try):
                 print(
-                    f"WARN: LLM HTTP 429 on {model_name}; retrying with fallback "
-                    f"model {models_to_try[attempt_idx + 1]}..."
+                    f"WARN: LLM HTTP {status_code} on {model_name} ({raw_body[:200]}); "
+                    f"retrying with fallback model {models_to_try[attempt_idx + 1]}..."
                 )
                 continue
             if status_code != 200:
