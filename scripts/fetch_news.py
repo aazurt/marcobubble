@@ -39,7 +39,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NEWS_OUTPUT_PATH = ROOT_DIR / "docs" / "news_data.enc"
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-ENGINE_VERSION = "v4.9-clean-conclusions"
+ENGINE_VERSION = "v4.10-regional-consistency"
 DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
@@ -422,6 +422,8 @@ ASSET_RULES: list[tuple[str, list[str]]] = [
     ("比特币", ["bitcoin", "btc", "crypto", "ethereum", "比特币", "加密"]),
 ]
 REGIONAL_ASSET_GROUPS = {
+    "A股": {"A股", "港股"},
+    "港股": {"A股", "港股"},
     "澳元": {"澳元", "澳股"},
     "澳股": {"澳元", "澳股"},
     "日元": {"日元", "日股"},
@@ -433,6 +435,8 @@ REGIONAL_ASSET_GROUPS = {
     "英镑": {"英镑"},
 }
 REGIONAL_DEFAULTS: list[tuple[str, list[str]]] = [
+    (r"\bhong kong\b|\bhang seng\b", ["港股", "A股"]),
+    (r"\bchina\b|\bchinese\b|\bmainland china\b|\bpboc\b", ["A股", "港股"]),
     (r"\baustralia\b|\baustralian\b|\brba\b|reserve bank of australia", ["澳元", "澳股"]),
     (r"\bjapan\b|\bjapanese\b|\bboj\b|bank of japan", ["日股", "日元"]),
     (r"\bindia\b|\bindian\b|\brbi\b|reserve bank of india", ["印度股市", "印度卢比"]),
@@ -490,6 +494,7 @@ EXPLAIN_SYSTEM_PROMPT = """你是给「完全不懂金融的普通人」讲新�
 6. logic 的因果方向必须一致：利好因素不能直接推出下跌，利空因素不能直接推出上涨；每一步必须由原文明确支持，不得用宏观常识补完原文没说的因果（如“避险需求下降”“央行降息压力减小”）。原文没说明原因时，就只写原文支持的传导链，不要编造。
 7. 商品方向不能写反：油价上涨会加剧通胀担忧，通常利好油气生产商/油气股、利空高耗油行业；不要把油价上涨写成压低通胀或油气股下跌。
 8. takeaway 提到多个资产时，每个方向都必须与原文一致；原文说某货币 soft/weaker，就不能写走强/升值。没有把握就只写受影响最大的第一个资产。
+9. 标题、what、logic、takeaway 里提到的市场必须与新闻主体和 affected_assets 一致：印度新闻不能写 A股/港股，日本新闻不能写美股，中国新闻不能写印度股市，除非原文明确讨论那个市场。facts 的 label 必须和 value 单位匹配，例如产量写“桶/日”时不能叫“占比”。
 
 示例（输入是一条美联储加息新闻时的输出）：
 {"items":[{"id":1,"title_zh":"美联储加息到4.25%，借钱更贵了","what":"美联储12月9日宣布加息0.25个百分点，利率升到4%~4.25%，12票全部赞成。","facts":[{"label":"加息幅度","value":"0.25个百分点"},{"label":"加息后利率","value":"4%~4.25%"},{"label":"投票结果","value":"12比0"}],"logic":["通胀还高，美联储把利率加到4.25%","借钱变贵，公司和个人都会少花钱、少投资","流进股市的钱变少，股价容易跌"],"takeaway":"美股短期容易跌，存款利息更划算","affected_assets":["美股","美债","美元"],"impact":"偏利空"}]}
@@ -648,6 +653,30 @@ def asset_explicitly_supported(asset: str, text: str) -> bool:
     for rule_asset, keywords in ASSET_RULES:
         if rule_asset == asset:
             return any(keyword_in_text(kw, lowered) for kw in keywords)
+    return False
+
+
+EQUITY_ASSET_NAMES = {"美股", "A股", "港股", "日股", "澳股", "欧股", "印度股市"}
+
+
+def regional_equity_narrative_conflict(
+    source_text: str,
+    generated_text: str,
+    assets: list[str],
+) -> bool:
+    """Reject prose that redirects a regional market story to unsupported foreign equities."""
+    same_region: set[str] = set()
+    for asset in assets:
+        same_region.update(REGIONAL_ASSET_GROUPS.get(asset, {asset}))
+    lowered = generated_text.lower()
+    for asset in EQUITY_ASSET_NAMES:
+        if asset in same_region:
+            continue
+        keywords = next((keywords for rule_asset, keywords in ASSET_RULES if rule_asset == asset), [])
+        if not any(keyword_in_text(keyword, lowered) for keyword in keywords):
+            continue
+        if not asset_explicitly_supported(asset, source_text):
+            return True
     return False
 
 
@@ -1537,7 +1566,7 @@ def _normalize_assets(
         if name in ALLOWED_ASSETS and name not in model_assets:
             model_assets.append(name)
 
-    regional_assets = infer_regional_assets(f"{generated_text} {fallback_text}")
+    regional_assets = infer_regional_assets(fallback_text) or infer_regional_assets(generated_text)
     primary = TAG_PRIMARY_ASSET.get(tag)
     if primary is None and is_oil_market_text(fallback_text):
         primary = "原油"
@@ -1630,6 +1659,17 @@ def strip_empty_takeaway_clauses(text: str) -> str:
             continue
         kept.append(clause)
     return "，".join(kept)
+
+
+def fact_label_matches_value(label: str, value: str) -> bool:
+    """Catch labels that describe a different kind of measurement than the value."""
+    if re.search(r"占比|比例|份额", label) and "%" not in value:
+        return False
+    if re.search(r"汇率", label):
+        return True
+    if re.search(r"率|涨幅|跌幅|幅度|增速|增长|通胀", label) and not re.search(r"%|基点|个百分点", value):
+        return False
+    return True
 
 
 def infer_impact_from_takeaway(takeaway: str, primary_asset: str) -> str | None:
@@ -1822,6 +1862,9 @@ def normalize_explained_item(
         value = clean_generated_claims(_clean_text(fact.get("value"), 22), source_text, source_values)
         if not label or not value:
             continue
+        if not fact_label_matches_value(label, value):
+            dropped.append(f"{label}={value}")
+            continue
         if is_fact_grounded(value, source_values):
             facts.append({"label": label, "value": value})
         else:
@@ -1870,6 +1913,9 @@ def normalize_explained_item(
         generated_text=f"{title_zh} {what} {takeaway}",
     )
     assets = align_assets_with_takeaway(assets, takeaway)
+    if regional_equity_narrative_conflict(source_text, prose_text, assets):
+        print(f"WARN: dropping '{title_zh}': generated equity market contradicts the story region")
+        return None
     impact = str(entry.get("impact") or "中性").strip()
     if impact not in ALLOWED_IMPACTS:
         if "利好" in impact:

@@ -603,8 +603,110 @@ class NormalizeExplainedItemTest(unittest.TestCase):
         )
         self.assertIsNotNone(item)
         self.assertNotIn("2024", item["what"])
+        self.assertIn({"label": "企业汇率预期", "value": "155日元/美元"}, item["facts"])
         self.assertEqual(item["affected_assets"][0], "日股")
         self.assertEqual(item["impact"], "偏利好")
+
+    def test_rejects_takeaway_assets_outside_story_region(self):
+        raw = {
+            **self.RAW,
+            "title": "India retail inflation rises to 6.17% after 50 basis point rate rise",
+            "body": (
+                "India's retail inflation rose to 6.17% in November from 6.09% in October, days "
+                "after the Reserve Bank of India raised benchmark interest rates by 50 basis points "
+                "to curb inflation. Rural inflation hit 6.74% in November, compared with 5.46% in "
+                "cities. The inflation was mainly driven by food prices, with food inflation rising "
+                "9.04% from 8.94% a month ago, while deficient rainfall poses a key threat to winter crops."
+            ),
+            "tag": "宏观",
+        }
+        self.assertIsNone(
+            fn.normalize_explained_item(
+                {
+                    "id": 1,
+                    "title_zh": "印度零售通胀升至6.17%",
+                    "what": "11月印度零售通胀升至6.17%，央行此前已上调基准利率50个基点。",
+                    "facts": [
+                        {"label": "零售通胀", "value": "6.17%"},
+                        {"label": "加息幅度", "value": "50个基点"},
+                    ],
+                    "logic": ["通胀仍在上升", "央行加息50基点", "借钱变贵抑制需求"],
+                    "takeaway": "A股和港股受通胀压力影响，短期可能承压",
+                    "affected_assets": ["印度股市", "印度卢比"],
+                    "impact": "偏利空",
+                },
+                raw,
+            )
+        )
+
+    def test_china_news_drops_unsupported_us_dollar_asset(self):
+        raw = {
+            **self.RAW,
+            "title": "China phone shipments plunge 30.7% to 20.9 million units",
+            "body": (
+                "Handset shipments destined for mainland China's domestic market plunged 30.7 per cent "
+                "year-on-year in November, the steepest monthly decline this year despite the annual "
+                "Singles' Day shopping festival, as consumption woes and a memory crunch deepened. "
+                "Shipments in the world's largest smartphone market dropped to 20.9 million units "
+                "according to the China Academy of Information and Communications Technology."
+            ),
+            "tag": "A股港股",
+        }
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "中国手机出货骤降30.7%至2090万部",
+                "what": "中国手机出货量同比下降30.7%，跌至2090万部。",
+                "facts": [
+                    {"label": "出货降幅", "value": "30.7%"},
+                    {"label": "出货量", "value": "2090万部"},
+                ],
+                "logic": ["消费疲软", "需求下降", "手机制造股受压"],
+                "takeaway": "A股中手机制造板块可能走弱",
+                "affected_assets": ["A股", "港股", "美元"],
+                "impact": "偏利空",
+            },
+            raw,
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["affected_assets"][0], "A股")
+        self.assertNotIn("美元", item["affected_assets"])
+
+    def test_drops_facts_whose_label_contradicts_the_unit(self):
+        raw = {
+            **self.RAW,
+            "title": "BP sells North Sea business for up to $3.6 billion",
+            "body": (
+                "BP agreed to sell its UK North Sea business to Serica Energy for up to $3.6 billion. "
+                "The transaction includes a base price of $2.45 billion and as much as $1.15 billion "
+                "in additional payments. The assets produce about 80,000 barrels of oil equivalent "
+                "per day, ending BP's six-decade presence in the basin while production continues."
+            ),
+            "tag": "宏观",
+        }
+        item = fn.normalize_explained_item(
+            {
+                "id": 1,
+                "title_zh": "BP以最高36亿美元出售北海油田",
+                "what": "BP出售英国北海油气资产，最高价36亿美元。",
+                "facts": [
+                    {"label": "最高成交价", "value": "36亿美元"},
+                    {"label": "基础价", "value": "24.5亿美元"},
+                    {"label": "产量占比", "value": "8万桶/日"},
+                ],
+                "logic": ["BP转让北海资产", "交易价最高36亿美元", "资产转手不改变产量"],
+                "takeaway": "原油供应不变，油价短期中性",
+                "affected_assets": ["原油"],
+                "impact": "中性",
+            },
+            raw,
+        )
+        self.assertIsNotNone(item)
+        self.assertNotIn(
+            {"label": "产量占比", "value": "8万桶/日"},
+            item["facts"],
+        )
+        self.assertGreaterEqual(len(item["facts"]), 2)
 
     def test_assets_are_aligned_with_the_first_takeaway_asset(self):
         self.assertEqual(
