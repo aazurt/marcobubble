@@ -1,0 +1,15 @@
+name = "marcobubble-cron"
+main = "src/worker.js"
+compatibility_date = "2024-12-01"
+
+# Mirrors the original GitHub Actions schedules (all UTC):
+# - news every 45 min around the clock
+# - dashboard data at 23:00 and 08:30 UTC on weekdays
+[triggers]
+crons = [
+  "8,53 0-23/3 * * *",
+  "38 1-23/3 * * *",
+  "23 2-23/3 * * *",
+  "0 23 * * 1-5",
+  "30 8 * * 1-5"
+]

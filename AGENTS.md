@@ -26,6 +26,17 @@ The reader knows nothing about finance. Every screen must pass these checks:
 - News engine tests (offline): `cd scripts && python -m unittest test_fetch_news`
 - Run the news engine: `LLM_API_KEY=... python scripts/fetch_news.py` (overwrites `docs/news_data.enc`; `NEWS_FORCE=1` ignores the cache)
 
+## Scheduling (important)
+
+GitHub `schedule:` events silently stopped firing on this repo after the
+2026-12-02 GitHub Actions incident (zero schedule runs despite valid
+config; platform-wide issue). The actual scheduler is now the Cloudflare
+Worker in `infra/cron-worker/` (see its README), which calls
+`workflow_dispatch` on the original timetable. The cron entries in the
+workflow yml files are kept as a backup only. If data/news stops updating,
+check the worker first (`gh run list` events should be `workflow_dispatch`
+at the cron minutes), then the PAT expiry date in the README.
+
 ## Releasing
 
 Pushing changes under `app/` builds and publishes the APK. Bump the version in all four places together: `app/package.json`, `app/src/config.js`, `app/android/app/build.gradle` (`versionCode` + `versionName`), `docs/version.json`.
