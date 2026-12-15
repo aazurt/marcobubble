@@ -237,6 +237,105 @@ class TokenBudgetTest(unittest.TestCase):
         self.assertTrue(fn.backup_loop_enabled(10_000, 150_000))
 
 
+class PipelineWiringTest(unittest.TestCase):
+    """Smoke-test build_news_payload end to end with mocked feeds and LLM."""
+
+    def _payload_wiring(self, previous):
+        candidates = [
+            make_candidate(f"k{i}", f"Fed raises rates by {25 + i}bp to 4.{i}%", body=
+                "The Federal Reserve raised rates by 25bp to 4.25% amid 3.7% inflation. " * 12)
+            for i in range(6)
+        ]
+        explained_json = {
+            "items": [
+                {
+                    "id": 1,
+                    "title_zh": "美联储加息25基点",
+                    "what": "美联储宣布加息25个基点至4.25%，通胀3.7%。",
+                    "facts": [
+                        {"label": "加息幅度", "value": "25基点"},
+                        {"label": "利率", "value": "4.25%"},
+                    ],
+                    "logic": ["通胀3.7%仍高", "加息25基点至4.25%", "借钱变贵股价受压"],
+                    "takeaway": "美股短期容易跌",
+                    "affected_assets": ["美股"],
+                    "impact": "偏利空",
+                }
+            ]
+        }
+
+        def fake_llm(api_key, system_prompt, user_prompt, max_tokens, label):
+            if "主编" in system_prompt:
+                return {"picks": [{"id": 1, "tag": "宏观", "is_breaking": True}]}
+            return explained_json
+
+        with (
+            mock.patch.dict("os.environ", {"LLM_API_KEY": "test-key"}),
+            mock.patch.object(fn, "collect_raw_items", return_value=[]),
+            mock.patch.object(fn, "select_candidates", return_value=candidates),
+            mock.patch.object(fn, "prefetch_priority_bodies", return_value=None),
+            mock.patch.object(fn, "explain_picks") as explain_mock,
+            mock.patch.object(fn, "call_llm_json", side_effect=fake_llm),
+        ):
+            explain_mock.side_effect = lambda picks, key: {
+                p["key"]: {
+                    "title_zh": "美联储加息25基点",
+                    "what": "美联储宣布加息25个基点至4.25%，通胀3.7%。",
+                    "facts": [
+                        {"label": "加息幅度", "value": "25基点"},
+                        {"label": "利率", "value": "4.25%"},
+                    ],
+                    "logic": ["通胀3.7%仍高", "加息25基点至4.25%", "借钱变贵股价受压"],
+                    "takeaway": "美股短期容易跌",
+                    "affected_assets": ["美股"],
+                    "impact": "偏利空",
+                }
+                for p in picks
+            }
+            return fn.build_news_payload(previous)
+
+    def test_pipeline_produces_payload_with_usage_accounting(self):
+        fn.LLM_TOKEN_USAGE["prompt"] = 0
+        fn.LLM_TOKEN_USAGE["completion"] = 0
+        payload = self._payload_wiring(previous=None)
+        self.assertIsNotNone(payload)
+        self.assertIn("llm_usage", payload)
+        self.assertEqual(payload["llm_usage"]["tokens"], 0)  # mocked calls bypass usage capture
+        self.assertGreaterEqual(payload["count"], 1)
+
+    def test_pipeline_passes_previous_titles_to_selection(self):
+        previous = {
+            "engine": fn.ENGINE_VERSION,
+            "ai_enabled": True,
+            "llm_usage": {"date": "2026-12-15", "tokens": 100},
+            "items": [
+                {"key": "old1", "title_zh": "旧闻标题一号", "facts": [{"label": "x", "value": "1"}]},
+            ],
+        }
+        captured = {}
+
+        original = fn.call_llm_json
+        try:
+            fn.LLM_TOKEN_USAGE["prompt"] = 0
+            fn.LLM_TOKEN_USAGE["completion"] = 0
+            with (
+                mock.patch.dict("os.environ", {"LLM_API_KEY": "test-key"}),
+                mock.patch.object(fn, "collect_raw_items", return_value=[]),
+                mock.patch.object(fn, "select_candidates", return_value=[
+                    make_candidate("k1", "Fed raises rates 25bp", body="x 1 " * 200)
+                ]),
+                mock.patch.object(fn, "prefetch_priority_bodies", return_value=None),
+                mock.patch.object(fn, "explain_picks", return_value={}),
+                mock.patch.object(fn, "call_llm_json") as llm_mock,
+            ):
+                llm_mock.return_value = {"picks": [{"id": 1, "tag": "宏观", "is_breaking": False}]}
+                fn.build_news_payload(previous)
+            user_prompt = llm_mock.call_args_list[0][0][2]
+            self.assertIn("旧闻标题一号", user_prompt)
+        finally:
+            fn.call_llm_json = original
+
+
 class FactGroundingTest(unittest.TestCase):
     def setUp(self):
         self.source = fn.source_number_set(FOMC_TEXT)
