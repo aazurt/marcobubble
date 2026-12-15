@@ -1,10 +1,12 @@
 name: Update Breaking Financial News
 
 on:
+  # Primary scheduling lives in the Cloudflare cron worker (infra/cron-worker).
+  # GitHub's scheduler has been unreliable since the 2026-12-02 Actions incident,
+  # so this is only a sparse backstop in case the worker or its PAT dies:
+  # a few runs per day at off-pattern minutes, cheap under the token budget guard.
   schedule:
-    - cron: '8,53 0-23/3 * * *'
-    - cron: '38 1-23/3 * * *'
-    - cron: '23 2-23/3 * * *'
+    - cron: '11 3,9,15,21 * * *'
   workflow_dispatch:
 
 permissions:

@@ -152,6 +152,27 @@ class SelectionHelperTest(unittest.TestCase):
         self.assertEqual(picks[0]["key"], "c1")
         self.assertEqual(picks[-1]["key"], "c12")
 
+    def test_select_prompt_includes_previously_covered_stories(self):
+        candidates = [make_candidate(f"c{i}", f"Headline {i}") for i in range(1, 6)]
+        llm_response = {"picks": [{"id": 1, "tag": "宏观", "is_breaking": False}]}
+        with mock.patch.object(fn, "call_llm_json", return_value=llm_response) as m:
+            fn.select_picks(
+                candidates,
+                "test-key",
+                covered=["美联储再加息0.25个百分点", "油价涨约1%至85美元"],
+            )
+        user_prompt = m.call_args[0][2]
+        self.assertIn("美联储再加息0.25个百分点", user_prompt)
+        self.assertIn("油价涨约1%至85美元", user_prompt)
+
+    def test_select_prompt_without_coverage_omits_covered_block(self):
+        candidates = [make_candidate(f"c{i}", f"Headline {i}") for i in range(1, 6)]
+        llm_response = {"picks": [{"id": 1, "tag": "宏观", "is_breaking": False}]}
+        with mock.patch.object(fn, "call_llm_json", return_value=llm_response) as m:
+            fn.select_picks(candidates, "test-key")
+        user_prompt = m.call_args[0][2]
+        self.assertNotIn("上期简报", user_prompt)
+
     def test_pinned_primary_pick_displaces_into_curated_backup_pool(self):
         nyfed = make_candidate(
             "nyfed",
@@ -191,6 +212,29 @@ class SelectionHelperTest(unittest.TestCase):
         cnbc["url"] = "https://www.cnbc.com/2026/12/14/india-inflation.html"
         self.assertFalse(fn.can_support_analysis(google))
         self.assertTrue(fn.can_support_analysis(cnbc))
+
+
+class TokenBudgetTest(unittest.TestCase):
+    def test_usage_accumulates_same_beijing_date_and_resets_next_day(self):
+        prior = {"date": "2026-12-15", "tokens": 1000}
+        self.assertEqual(fn.merge_token_usage(prior, 500, "2026-12-15"), 1500)
+        self.assertEqual(fn.merge_token_usage(prior, 500, "2026-12-16"), 500)
+        self.assertEqual(fn.merge_token_usage(None, 300, "2026-12-15"), 300)
+
+    def test_over_cap_limits_fresh_explains_but_keeps_best_ranked(self):
+        picks = [make_candidate(f"k{i}", f"H{i}") for i in range(8)]
+        capped = fn.apply_token_budget(picks, usage_today=200_000, cap=150_000)
+        self.assertEqual(len(capped), fn.OVER_CAP_MAX_FRESH_EXPLAINS)
+        self.assertEqual(capped[0]["key"], "k0")
+
+    def test_under_cap_does_not_truncate(self):
+        picks = [make_candidate(f"k{i}", f"H{i}") for i in range(8)]
+        capped = fn.apply_token_budget(picks, usage_today=10_000, cap=150_000)
+        self.assertEqual(len(capped), 8)
+
+    def test_backup_loop_is_disabled_over_cap(self):
+        self.assertFalse(fn.backup_loop_enabled(200_000, 150_000))
+        self.assertTrue(fn.backup_loop_enabled(10_000, 150_000))
 
 
 class FactGroundingTest(unittest.TestCase):

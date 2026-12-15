@@ -61,6 +61,16 @@ EXPLAIN_TEXT_CHARS = 1_100
 EXPLAIN_MAX_TOKENS = 3_500
 MAX_RATE_LIMIT_WAIT_SECONDS = 75
 
+# Daily token budget (Groq free tier is 200K tokens/day per model; fallback models
+# add headroom, but we budget conservatively against one). When today's cumulative
+# usage passes the cap, fresh analyses per run are truncated and the backup loop
+# is disabled so tomorrow's quota is never spent today.
+LLM_DAILY_TOKEN_SOFT_CAP = int(os.environ.get("LLM_DAILY_TOKEN_CAP", "150000"))
+OVER_CAP_MAX_FRESH_EXPLAINS = 2
+
+# Accumulates actual billed tokens across LLM calls within one process run.
+LLM_TOKEN_USAGE = {"prompt": 0, "completion": 0}
+
 MAX_BODY_CHARS = 6_000
 MIN_BODY_CHARS = 300
 
@@ -470,6 +480,7 @@ SELECT_SYSTEM_PROMPT = """你是财经新闻主编，读者是完全不懂金融
 3. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、例行市场展望/每日中间价/行情汇总、围绕支撑阻力位和价格目标的技术分析/交易复盘、与金融无关的内容。
 4. 同一件事只留一条，优先留 has_text 为 true、has_numbers 为 true、数字更具体的那条。
 5. 尽量选满 12 条：重要性稍低但数字具体、确实会影响资产价格的新闻，可以排在后 4 条作为替补。
+6. 轮换规则：若提供了「上期简报已覆盖的故事」，它们已在简报中。仍然属于当今最重要且仍在发展的故事可以保留；重要性相当时优先选未覆盖的新故事；已被市场消化、没有新进展的应替换掉。目标是在前 8 条里尽量装入新信息，但不得为了求新牺牲重要性。
 严格返回 JSON 对象：{"picks":[{"id":整数,"tag":"宏观"|"美股"|"A股港股"|"日股"|"黄金"|"加密","is_breaking":布尔}]}
 is_breaking 只给 24 小时内的重大突发（央行决议、重磅数据公布、市场剧烈波动）。只输出合法 JSON。"""
 
@@ -1342,6 +1353,15 @@ def call_llm_json(
             if status_code == 200:
                 try:
                     data = json.loads(raw_body)
+                    usage = data.get("usage") or {}
+                    prompt_t = usage.get("prompt_tokens")
+                    completion_t = usage.get("completion_tokens")
+                    if isinstance(prompt_t, (int, float)) or isinstance(completion_t, (int, float)):
+                        LLM_TOKEN_USAGE["prompt"] += int(prompt_t or 0)
+                        LLM_TOKEN_USAGE["completion"] += int(completion_t or 0)
+                    else:
+                        LLM_TOKEN_USAGE["prompt"] += est_tokens
+                        LLM_TOKEN_USAGE["completion"] += max_tokens // 2
                     text_out = str(
                         (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
                     ).strip()
@@ -1380,9 +1400,37 @@ def call_llm_json(
     return None
 
 
+def merge_token_usage(prior: dict[str, Any] | None, run_tokens: int, today: str) -> int:
+    """Cumulative tokens for the same Beijing date; resets when the date rolls over."""
+    if prior and prior.get("date") == today:
+        try:
+            return int(prior.get("tokens") or 0) + run_tokens
+        except (TypeError, ValueError):
+            return run_tokens
+    return run_tokens
+
+
+def apply_token_budget(
+    to_explain: list[dict[str, Any]], usage_today: int, cap: int
+) -> list[dict[str, Any]]:
+    """Over the daily soft cap, keep only the best-ranked fresh explanations."""
+    if usage_today >= cap and len(to_explain) > OVER_CAP_MAX_FRESH_EXPLAINS:
+        print(
+            f"[budget] daily usage {usage_today} >= cap {cap}; limiting fresh analyses "
+            f"to {OVER_CAP_MAX_FRESH_EXPLAINS} (was {len(to_explain)})"
+        )
+        return to_explain[:OVER_CAP_MAX_FRESH_EXPLAINS]
+    return to_explain
+
+
+def backup_loop_enabled(usage_today: int, cap: int) -> bool:
+    return usage_today < cap
+
+
 def select_picks(
     candidates: list[dict[str, Any]],
     api_key: str,
+    covered: list[str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Stage 1: let the LLM choose which candidates are worth explaining."""
     id_to_raw: dict[int, dict[str, Any]] = {}
@@ -1407,8 +1455,16 @@ def select_picks(
         id_to_raw[idx] = item
         running_chars += len(serialized) + 1
 
+    covered_block = ""
+    if covered:
+        covered_block = (
+            "上期简报已覆盖的故事（已在简报中，不算新信息）：\n"
+            + json.dumps(list(covered)[:MAX_PICKS], ensure_ascii=False)
+            + "\n"
+        )
     user_prompt = (
-        "以下是最新的英文财经新闻候选，请按规则挑选并返回 JSON（必须包含 picks 数组）：\n"
+        covered_block
+        + "以下是最新的英文财经新闻候选，请按规则挑选并返回 JSON（必须包含 picks 数组）：\n"
         + json.dumps(packed_list, ensure_ascii=False, separators=(",", ":"))
     )
     parsed = call_llm_json(api_key, SELECT_SYSTEM_PROMPT, user_prompt, SELECT_MAX_TOKENS, "select")
@@ -2075,7 +2131,12 @@ def build_news_payload(
         return None
     else:
         print(f"LLM_API_KEY detected (len={len(api_key)}); running select -> explain pipeline...")
-        selected_picks = select_picks(candidates, api_key) or []
+        covered_titles = [
+            str(item.get("title_zh") or "").strip()
+            for item in (reusable or {}).get("items", [])
+            if isinstance(item, dict) and item.get("title_zh")
+        ]
+        selected_picks = select_picks(candidates, api_key, covered=covered_titles) or []
         picks, curated_backup_pool = split_primary_and_backup_picks(
             selected_picks,
             candidates,
@@ -2086,7 +2147,15 @@ def build_news_payload(
             for item in (reusable or {}).get("items", [])
             if isinstance(item, dict) and item.get("key")
         }
+        today_str = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+        prior_usage = (reusable or {}).get("llm_usage") or {}
+        usage_today = (
+            int(prior_usage.get("tokens") or 0)
+            if isinstance(prior_usage, dict) and prior_usage.get("date") == today_str
+            else 0
+        )
         to_explain = [p for p in picks if force or p["key"] not in cache]
+        to_explain = apply_token_budget(to_explain, usage_today, LLM_DAILY_TOKEN_SOFT_CAP)
         print(
             f"{len(picks) - len(to_explain)} pick(s) reuse a cached analysis, "
             f"{len(to_explain)} need a new one"
@@ -2094,7 +2163,9 @@ def build_news_payload(
         explained = explain_picks(to_explain, api_key) if to_explain else {}
         ai_items = merge_valid_items(picks, explained, cache)
 
-        backup_budget = 8
+        backup_budget = 8 if backup_loop_enabled(usage_today, LLM_DAILY_TOKEN_SOFT_CAP) else 0
+        if not backup_budget:
+            print("[budget] daily cap reached; backup analysis loop disabled this run")
         attempted_backup_keys: set[str] = set()
         while len(ai_items) < limit and backup_budget > 0:
             missing = limit - len(ai_items)
@@ -2141,6 +2212,14 @@ def build_news_payload(
         ai_enabled = False
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    run_tokens = int(LLM_TOKEN_USAGE["prompt"] + LLM_TOKEN_USAGE["completion"])
+    today_str = updated_at[:10]
+    prior_usage = (reusable or {}).get("llm_usage")
+    total_tokens = merge_token_usage(
+        prior_usage if isinstance(prior_usage, dict) else None, run_tokens, today_str
+    )
+    if run_tokens:
+        print(f"[budget] this run used ~{run_tokens} tokens; today's total ~{total_tokens}")
     return {
         "engine": ENGINE_VERSION,
         "ai_enabled": ai_enabled,
@@ -2148,6 +2227,7 @@ def build_news_payload(
         "raw_count": len(raw_items),
         "count": len(final_items),
         "candidates_sig": signature,
+        "llm_usage": {"date": today_str, "tokens": total_tokens},
         "items": final_items,
     }
 
