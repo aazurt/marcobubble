@@ -80,20 +80,48 @@ function NewsCard({ item }) {
   );
 }
 
+function WireRow({ row }) {
+  return (
+    <a
+      className="wire-row"
+      href={row.url}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      <span className="wire-time">{relativeTime(row.ts, row.published_at)}</span>
+      <span className="wire-title">{row.title_zh || row.title}</span>
+      <span className="wire-source">{row.source}</span>
+    </a>
+  );
+}
+
 export default function NewsTab({ newsData }) {
   const items = newsData?.items || [];
+  const wire = newsData?.headlines || [];
+  const sorted = [...items].sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+  const sortedWire = [...wire].sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
 
-  if (items.length === 0) {
+  if (sorted.length === 0 && sortedWire.length === 0) {
     return <div className="empty-state">暂时没有大事</div>;
   }
 
   return (
     <div className="tab-content">
       <div className="responsive-card-grid">
-        {items.map((item, idx) => (
+        {sorted.map((item, idx) => (
           <NewsCard key={item.key || `${item.url}-${idx}`} item={item} />
         ))}
       </div>
+      {sortedWire.length > 0 && (
+        <section className="wire-section">
+          <h3 className="wire-heading">更多快讯</h3>
+          <div className="wire-list">
+            {sortedWire.map((row, idx) => (
+              <WireRow key={row.key || `${row.url}-${idx}`} row={row} />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

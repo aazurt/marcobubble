@@ -52,6 +52,8 @@ GROQ_FALLBACK_MODELS = [
 # so every request below is sized to stay under that with headroom.
 MAX_AI_CANDIDATES = 30
 MAX_PICKS = 8
+TIER2_MAX_HEADLINES = 30
+HEADLINE_MAX_TOKENS = 1_400
 SELECT_BACKUP_PICKS = 4
 SELECT_TOTAL_PICKS = MAX_PICKS + SELECT_BACKUP_PICKS
 SELECT_INPUT_CHARS = 9_500
@@ -65,7 +67,10 @@ MAX_RATE_LIMIT_WAIT_SECONDS = 75
 # add headroom, but we budget conservatively against one). When today's cumulative
 # usage passes the cap, fresh analyses per run are truncated and the backup loop
 # is disabled so tomorrow's quota is never spent today.
-LLM_DAILY_TOKEN_SOFT_CAP = int(os.environ.get("LLM_DAILY_TOKEN_CAP", "150000"))
+# Groq free tier is 200K tokens/day per model and the chain has three models
+# (~600K total). The cap is a runaway-loop guard, not a hard ceiling: calibration
+# against the metered llm_usage in the payload is expected.
+LLM_DAILY_TOKEN_SOFT_CAP = int(os.environ.get("LLM_DAILY_TOKEN_CAP", "400000"))
 OVER_CAP_MAX_FRESH_EXPLAINS = 2
 
 # Accumulates actual billed tokens across LLM calls within one process run.
@@ -706,10 +711,15 @@ def make_item_key(url: str, title: str) -> str:
     return hashlib.sha1(f"{url}|{norm_title}".encode("utf-8")).hexdigest()[:12]
 
 
-def parse_pub_date(raw: str | None) -> tuple[float, str]:
+def parse_pub_date(raw: str | None) -> tuple[float, str, bool]:
+    """Returns (unix ts, Beijing display string, estimated).
+
+    estimated=True means the source did not provide a parseable time and we
+    substituted the moment of the run; such items must not pretend to be fresh.
+    """
     now = datetime.now(BEIJING_TZ)
     if not raw:
-        return now.timestamp(), now.strftime("%m-%d %H:%M")
+        return now.timestamp(), now.strftime("%m-%d %H:%M"), True
 
     raw_str = raw.strip()
     try:
@@ -717,7 +727,7 @@ def parse_pub_date(raw: str | None) -> tuple[float, str]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         dt_bj = dt.astimezone(BEIJING_TZ)
-        return dt_bj.timestamp(), dt_bj.strftime("%m-%d %H:%M")
+        return dt_bj.timestamp(), dt_bj.strftime("%m-%d %H:%M"), False
     except Exception:
         pass
 
@@ -727,9 +737,9 @@ def parse_pub_date(raw: str | None) -> tuple[float, str]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         dt_bj = dt.astimezone(BEIJING_TZ)
-        return dt_bj.timestamp(), dt_bj.strftime("%m-%d %H:%M")
+        return dt_bj.timestamp(), dt_bj.strftime("%m-%d %H:%M"), False
     except Exception:
-        return now.timestamp(), now.strftime("%m-%d %H:%M")
+        return now.timestamp(), now.strftime("%m-%d %H:%M"), True
 
 
 def split_title_and_source(
@@ -890,7 +900,7 @@ def fetch_rss_items(
         if is_noise_entry(title, body, link):
             continue
 
-        ts, display_time = parse_pub_date(pub_date)
+        ts, display_time, ts_estimated = parse_pub_date(pub_date)
         if ts < oldest_ts:
             continue
 
@@ -906,6 +916,7 @@ def fetch_rss_items(
                 "url": link,
                 "published_at": display_time,
                 "ts": ts,
+                "ts_estimated": ts_estimated,
                 "tag": classify_tag(combined_text),
                 "is_breaking": is_breaking_text(combined_text),
                 "priority": default_source == "Federal Reserve" and is_priority_text(title),
@@ -2068,6 +2079,110 @@ def explain_picks(
     return explained
 
 
+HEADLINE_SYSTEM_PROMPT = """你是财经快讯编辑，读者完全不懂金融。把输入的英文财经新闻标题逐条翻成中文大白话。
+要求：
+- 每条≤24字，保留关键数字、机构名和方向（涨/跌/加/减）
+- 只翻译标题里有的信息，不许编造
+- 只输出 JSON：{"items":[{"id":整数,"t":"中文标题"}]}"""
+
+
+def translate_headlines(titles: list[str], api_key: str) -> dict[int, str]:
+    """Translate a batch of English headlines to plain Chinese. Returns {1-based idx: text}."""
+    if not titles:
+        return {}
+    packed = [
+        {"id": idx, "title": title[:160]}
+        for idx, title in enumerate(titles, start=1)
+    ]
+    user_prompt = (
+        "把下面的标题翻成中文并返回 JSON：\n"
+        + json.dumps(packed, ensure_ascii=False, separators=(",", ":"))
+    )
+    parsed = call_llm_json(api_key, HEADLINE_SYSTEM_PROMPT, user_prompt, HEADLINE_MAX_TOKENS, "headline")
+    raw_list = parsed.get("items") if isinstance(parsed, dict) else parsed
+    out: dict[int, str] = {}
+    if isinstance(raw_list, list):
+        for entry in raw_list:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                idx = int(entry.get("id"))
+            except (TypeError, ValueError):
+                continue
+            text = _clean_text(entry.get("t"), 30)
+            if text:
+                out[idx] = text
+    return out
+
+
+def build_headline_wire(
+    raw_items: list[dict[str, Any]],
+    final_items: list[dict[str, Any]],
+    previous: dict[str, Any] | None,
+    api_key: str | None,
+    allow_fresh: bool = True,
+) -> list[dict[str, Any]]:
+    """Tier-2 wire: up to TIER2_MAX_HEADLINES extra headlines, translated to plain
+    Chinese, sorted newest-first. Translations are cached by item key in the
+    previous payload so steady-state cost is only the genuinely new headlines.
+    Items whose translation is unavailable are dropped rather than shown in English.
+    """
+    briefing_keys = {item.get("key") for item in final_items}
+    cached: dict[str, str] = {}
+    for row in (previous or {}).get("headlines") or []:
+        if isinstance(row, dict) and row.get("key") and row.get("title_zh"):
+            cached[row["key"]] = row["title_zh"]
+
+    pool: list[dict[str, Any]] = []
+    seen_norm: set[str] = set()
+    for item in sorted(raw_items, key=lambda x: x.get("ts") or 0, reverse=True):
+        key = item.get("key")
+        if not key or key in briefing_keys:
+            continue
+        norm = re.sub(r"[\W_]+", "", (item.get("title") or "").lower())[:36]
+        if not norm or norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        pool.append(item)
+        if len(pool) >= TIER2_MAX_HEADLINES:
+            break
+
+    fresh: dict[str, str] = {}
+    need = [item for item in pool if item["key"] not in cached]
+    if need and api_key and allow_fresh:
+        titles = [item["title"] for item in need]
+        try:
+            translated = translate_headlines(titles, api_key)
+        except Exception as exc:
+            print(f"WARN: [headline] translation failed: {exc}")
+            translated = {}
+        for item, idx in zip(need, range(1, len(need) + 1)):
+            text = translated.get(idx)
+            if text:
+                fresh[item["key"]] = text
+
+    rows: list[dict[str, Any]] = []
+    for item in pool:
+        title_zh = cached.get(item["key"]) or fresh.get(item["key"])
+        if not title_zh:
+            continue
+        rows.append(
+            {
+                "key": item["key"],
+                "title_zh": title_zh,
+                "title": item["title"],
+                "source": item["source"],
+                "published_at": item["published_at"],
+                "ts": int(item["ts"]),
+                "ts_estimated": bool(item.get("ts_estimated", False)),
+                "url": item["url"],
+                "tag": item.get("tag") if item.get("tag") in ALLOWED_TAGS else "宏观",
+            }
+        )
+    print(f"Headline wire: {len(rows)} rows ({len(fresh)} freshly translated, {len(pool) - len(need)} cached)")
+    return rows
+
+
 def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> list[dict[str, Any]]:
     fallback: list[dict[str, Any]] = []
     for entry in raw_items[:limit]:
@@ -2121,6 +2236,14 @@ def build_news_payload(
     )
     force = os.environ.get("NEWS_FORCE", "").strip().lower() not in ("", "0", "false")
 
+    today_str = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+    prior_usage = (reusable or {}).get("llm_usage") or {}
+    usage_today = (
+        int(prior_usage.get("tokens") or 0)
+        if isinstance(prior_usage, dict) and prior_usage.get("date") == today_str
+        else 0
+    )
+
     ai_items: list[dict[str, Any]] = []
     if not api_key or requests is None:
         print("Info: LLM_API_KEY not set; gracefully degrading to raw English primary feed.")
@@ -2147,13 +2270,6 @@ def build_news_payload(
             for item in (reusable or {}).get("items", [])
             if isinstance(item, dict) and item.get("key")
         }
-        today_str = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
-        prior_usage = (reusable or {}).get("llm_usage") or {}
-        usage_today = (
-            int(prior_usage.get("tokens") or 0)
-            if isinstance(prior_usage, dict) and prior_usage.get("date") == today_str
-            else 0
-        )
         to_explain = [p for p in picks if force or p["key"] not in cache]
         to_explain = apply_token_budget(to_explain, usage_today, LLM_DAILY_TOKEN_SOFT_CAP)
         print(
@@ -2211,6 +2327,14 @@ def build_news_payload(
         final_items = build_fallback_items(raw_items, limit=12)
         ai_enabled = False
 
+    consumed_this_run = int(LLM_TOKEN_USAGE["prompt"] + LLM_TOKEN_USAGE["completion"])
+    allow_fresh_headlines = (usage_today + consumed_this_run) < LLM_DAILY_TOKEN_SOFT_CAP
+    if not allow_fresh_headlines:
+        print("[budget] daily cap reached; headline wire serves cached translations only")
+    headlines = build_headline_wire(
+        raw_items, final_items, previous, api_key, allow_fresh=allow_fresh_headlines
+    )
+
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     run_tokens = int(LLM_TOKEN_USAGE["prompt"] + LLM_TOKEN_USAGE["completion"])
     today_str = updated_at[:10]
@@ -2228,6 +2352,7 @@ def build_news_payload(
         "count": len(final_items),
         "candidates_sig": signature,
         "llm_usage": {"date": today_str, "tokens": total_tokens},
+        "headlines": headlines,
         "items": final_items,
     }
 

@@ -1044,5 +1044,156 @@ class RateLimitWaitTest(unittest.TestCase):
         self.assertAlmostEqual(fn._rate_limit_wait_seconds({"retry-after": "7"}, body), 8.0)
 
 
+
+class TestHeadlineWire(unittest.TestCase):
+    def _wire_item(self, key, ts, title=None, feed="reuters"):
+        item = make_candidate(key, title or f"Headline story {key}", feed=feed)
+        item["ts"] = ts
+        item["url"] = f"https://example.com/{key}"
+        return item
+
+    def test_wire_excludes_briefing_items_and_sorts_by_time_desc(self):
+        old = self._wire_item("old1", 1000)
+        new = self._wire_item("new1", 3000)
+        mid = self._wire_item("mid1", 2000)
+        in_briefing = self._wire_item("picked1", 4000)
+        raw_items = [old, in_briefing, mid, new]
+        final_items = [{"key": "picked1"}]
+        previous = {"headlines": [
+            {"key": k, "title_zh": f"标题{k}"} for k in ("old1", "new1", "mid1")
+        ]}
+        rows = fn.build_headline_wire(raw_items, final_items, previous=previous, api_key=None)
+        keys = [r["key"] for r in rows]
+        self.assertNotIn("picked1", keys)
+        self.assertEqual(keys, ["new1", "mid1", "old1"])
+
+    def test_wire_caps_at_max_headlines(self):
+        raw_items = [self._wire_item(f"k{i}", 1000 + i) for i in range(40)]
+        previous = {"headlines": [
+            {"key": f"k{i}", "title_zh": f"标题{i}"} for i in range(40)
+        ]}
+        rows = fn.build_headline_wire(raw_items, [], previous=previous, api_key=None)
+        self.assertEqual(len(rows), fn.TIER2_MAX_HEADLINES)
+
+    def test_wire_uses_cached_translations_without_llm(self):
+        item = self._wire_item("cached1", 2000, title="Cached story")
+        previous = {"headlines": [{"key": "cached1", "title_zh": "已缓存的中文标题"}]}
+        with mock.patch.object(fn, "call_llm_json") as llm:
+            rows = fn.build_headline_wire([item], [], previous=previous, api_key="k")
+        self.assertEqual(llm.call_count, 0)
+        self.assertEqual(rows[0]["title_zh"], "已缓存的中文标题")
+
+    def test_wire_translates_new_headlines_in_batch(self):
+        item = self._wire_item("fresh1", 2000, title="Fresh breaking story")
+
+        def fake_call(api_key, system_prompt, user_prompt, max_tokens, label):
+            return {"items": [{"id": 1, "t": "新鲜的中文标题"}]}
+
+        with mock.patch.object(fn, "call_llm_json", side_effect=fake_call) as llm:
+            rows = fn.build_headline_wire([item], [], previous=None, api_key="k")
+        self.assertEqual(llm.call_count, 1)
+        self.assertEqual(rows[0]["title_zh"], "新鲜的中文标题")
+        self.assertEqual(rows[0]["ts"], 2000)
+
+    def test_wire_over_cap_serves_cache_only(self):
+        cached_item = self._wire_item("c1", 2000, title="Cached story")
+        fresh_item = self._wire_item("f1", 3000, title="Fresh story")
+        previous = {"headlines": [{"key": "c1", "title_zh": "缓存标题"}]}
+        with mock.patch.object(fn, "call_llm_json") as llm:
+            rows = fn.build_headline_wire(
+                [cached_item, fresh_item], [], previous=previous, api_key="k", allow_fresh=False
+            )
+        self.assertEqual(llm.call_count, 0)
+        keys = [r["key"] for r in rows]
+        self.assertEqual(keys, ["c1"])  # untranslated fresh items drop out over cap
+
+    def test_wire_dedupes_near_identical_titles(self):
+        a = self._wire_item("a1", 2000, title="Fed hikes rates by 25bp to 4 percent")
+        b = self._wire_item("b1", 1999, title="Fed hikes rates by 25bp to 4 percent")
+        with mock.patch.object(fn, "call_llm_json", return_value={"items": [{"id": 1, "t": "x"}]}):
+            rows = fn.build_headline_wire([a, b], [], previous=None, api_key="k")
+        self.assertEqual(len(rows), 1)
+
+
+class TestParsePubDateHonesty(unittest.TestCase):
+    def test_unparseable_date_is_flagged_estimated(self):
+        ts, display, estimated = fn.parse_pub_date("not a real date at all")
+        self.assertTrue(estimated)
+
+    def test_parseable_date_is_not_estimated(self):
+        ts, display, estimated = fn.parse_pub_date("Mon, 15 Dec 2025 08:00:00 +0000")
+        self.assertFalse(estimated)
+        self.assertTrue(display.endswith("16:00"))  # 08:00 UTC -> 16:00 Beijing
+
+
+
+class TestPipelineHeadlineWire(unittest.TestCase):
+    def test_pipeline_writes_headlines_into_payload(self):
+        pick = make_candidate("p1", "Pick story with 5 percent move", body="x 1 " * 200)
+        pick["ts"] = 1000
+        pick["url"] = "https://example.com/p1"
+        wire_only = make_candidate("w1", "Extra wire story about oil rising 2 percent", body="y 2 " * 200)
+        wire_only["ts"] = 2000
+        wire_only["url"] = "https://example.com/w1"
+        analysis = {
+            "key": "p1", "title": "测试标题", "title_zh": "测试标题",
+            "what": "w", "facts": [], "logic": [], "takeaway": "t",
+            "summary_zh": "w", "ai_verdict": "", "impact": "中性",
+            "affected_assets": ["美股"], "is_breaking": False, "tag": "宏观",
+            "source": "Test", "published_at": "12-15 10:00", "ts": 1000,
+            "url": "https://example.com/p1", "has_source_text": True,
+        }
+
+        def fake_call(api_key, system_prompt, user_prompt, max_tokens, label):
+            if label == "headline":
+                return {"items": [{"id": 1, "t": "油价上涨2%快讯"}]}
+            raise AssertionError(f"unexpected llm call: {label}")
+
+        with (
+            mock.patch.dict("os.environ", {"LLM_API_KEY": "test-key"}),
+            mock.patch.object(fn, "collect_raw_items", return_value=[pick, wire_only]),
+            mock.patch.object(fn, "select_candidates", side_effect=lambda x, **kw: x),
+            mock.patch.object(fn, "prefetch_priority_bodies", return_value=None),
+            mock.patch.object(fn, "select_picks", return_value=[pick]),
+            mock.patch.object(fn, "explain_picks", return_value={"p1": analysis}),
+            mock.patch.object(fn, "call_llm_json", side_effect=fake_call),
+        ):
+            payload = fn.build_news_payload(previous=None)
+        self.assertIsNotNone(payload)
+        self.assertIn("headlines", payload)
+        keys = [row["key"] for row in payload["headlines"]]
+        self.assertIn("w1", keys)
+        self.assertNotIn("p1", keys)  # briefing items never duplicate into the wire
+        row = next(r for r in payload["headlines"] if r["key"] == "w1")
+        self.assertEqual(row["title_zh"], "油价上涨2%快讯")
+
+    def test_wire_skips_fresh_translation_over_cap(self):
+        wire_only = make_candidate("w1", "Extra wire story about oil rising 2 percent", body="y 2 " * 200)
+        wire_only["ts"] = 2000
+        wire_only["url"] = "https://example.com/w1"
+        today = fn.datetime.now(fn.BEIJING_TZ).strftime("%Y-%m-%d")
+        previous = {
+            "engine": fn.ENGINE_VERSION,
+            "ai_enabled": True,
+            "llm_usage": {"date": today, "tokens": fn.LLM_DAILY_TOKEN_SOFT_CAP + 1},
+            "items": [{"key": "p1", "title_zh": "旧", "facts": [{"label": "x", "value": "1"}]}],
+        }
+
+        with (
+            mock.patch.dict("os.environ", {"LLM_API_KEY": "test-key"}),
+            mock.patch.object(fn, "collect_raw_items", return_value=[wire_only]),
+            mock.patch.object(fn, "select_candidates", side_effect=lambda x, **kw: x),
+            mock.patch.object(fn, "prefetch_priority_bodies", return_value=None),
+            mock.patch.object(fn, "select_picks", return_value=[]),
+            mock.patch.object(fn, "explain_picks", return_value={}),
+            mock.patch.object(fn, "call_llm_json") as llm_mock,
+        ):
+            payload = fn.build_news_payload(previous)
+        if payload is not None:
+            # over cap: no headline translation call may happen
+            for call in llm_mock.call_args_list:
+                self.assertNotEqual(call[0][4], "headline")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 {
-  "version": "3.2.2",
+  "version": "3.2.3",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.2.2：全球地图升级为可交互地球，拖动即可旋转、点击图钉查看地区详情，并修复平面地图上的两条横线伪影。",
-  "updated_at": "2026-12-14 22:45:00"
+  "release_notes": "v3.2.3：大事按新闻时间从新到旧排序，新增\"更多快讯\"板块，最多再看30条翻译好的要闻。",
+  "updated_at": "2026-12-15 15:30:00"
 }
