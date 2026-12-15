@@ -2249,7 +2249,7 @@ def build_news_payload(
         print("Info: LLM_API_KEY not set; gracefully degrading to raw English primary feed.")
     elif not candidates:
         print("Warning: no fresh candidates collected from any source.")
-    elif reusable and not force and reusable.get("candidates_sig") == signature:
+    elif reusable and not force and reusable.get("candidates_sig") == signature and "headlines" in reusable:
         print("No new candidates since the last run; keeping the existing analyses.")
         return None
     else:

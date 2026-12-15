@@ -1195,5 +1195,57 @@ class TestPipelineHeadlineWire(unittest.TestCase):
                 self.assertNotEqual(call[0][4], "headline")
 
 
+
+class TestHeadlineMigration(unittest.TestCase):
+    def test_unchanged_candidates_still_rebuild_when_headlines_missing(self):
+        today = fn.datetime.now(fn.BEIJING_TZ).strftime("%Y-%m-%d")
+        cand = make_candidate("k1", "Fed raises rates 25bp", body="x 1 " * 200)
+        cand["ts"] = 1000
+        cand["url"] = "https://example.com/k1"
+        previous = {
+            "engine": fn.ENGINE_VERSION,
+            "ai_enabled": True,
+            "llm_usage": {"date": today, "tokens": 10},
+            "items": [{"key": "k1", "title_zh": "旧", "facts": [{"label": "x", "value": "1"}]}],
+            # NOTE: no headlines field -> legacy payload must rebuild once
+        }
+
+        with (
+            mock.patch.dict("os.environ", {"LLM_API_KEY": "test-key"}),
+            mock.patch.object(fn, "collect_raw_items", return_value=[cand]),
+            mock.patch.object(fn, "select_candidates", side_effect=lambda x, **kw: x),
+            mock.patch.object(fn, "prefetch_priority_bodies", return_value=None),
+            mock.patch.object(fn, "candidates_signature", return_value="sig-same"),
+            mock.patch.object(fn, "select_picks", return_value=[]),
+            mock.patch.object(fn, "explain_picks", return_value={}),
+        ):
+            previous["candidates_sig"] = "sig-same"
+            payload = fn.build_news_payload(previous)
+        self.assertIsNotNone(payload, "legacy payload without headlines must rebuild")
+
+    def test_unchanged_candidates_exit_early_once_headlines_present(self):
+        today = fn.datetime.now(fn.BEIJING_TZ).strftime("%Y-%m-%d")
+        cand = make_candidate("k1", "Fed raises rates 25bp", body="x 1 " * 200)
+        cand["ts"] = 1000
+        cand["url"] = "https://example.com/k1"
+        previous = {
+            "engine": fn.ENGINE_VERSION,
+            "ai_enabled": True,
+            "llm_usage": {"date": today, "tokens": 10},
+            "items": [{"key": "k1", "title_zh": "旧", "facts": [{"label": "x", "value": "1"}]}],
+            "headlines": [],
+            "candidates_sig": "sig-same",
+        }
+        with (
+            mock.patch.dict("os.environ", {"LLM_API_KEY": "test-key"}),
+            mock.patch.object(fn, "collect_raw_items", return_value=[cand]),
+            mock.patch.object(fn, "select_candidates", side_effect=lambda x, **kw: x),
+            mock.patch.object(fn, "prefetch_priority_bodies", return_value=None),
+            mock.patch.object(fn, "candidates_signature", return_value="sig-same"),
+        ):
+            payload = fn.build_news_payload(previous)
+        self.assertIsNone(payload, "with headlines present, unchanged candidates exit early")
+
+
 if __name__ == "__main__":
     unittest.main()
