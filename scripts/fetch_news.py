@@ -253,6 +253,59 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         36,
         2,
     ),
+    # --- Geopolitical Shocks, Maritime/Energy Disruption & Wall Street Desk Calls ---
+    (
+        "wsj_world",
+        "WSJ World",
+        "https://feeds.content.dowjones.io/public/rss/RSSWorldNews",
+        10,
+        36,
+        3,
+    ),
+    (
+        "aljazeera",
+        "Al Jazeera",
+        "https://www.aljazeera.com/xml/rss/all.xml",
+        10,
+        24,
+        3,
+    ),
+    (
+        "gcaptain",
+        "gCaptain",
+        "https://gcaptain.com/feed/",
+        8,
+        48,
+        2,
+    ),
+    (
+        "gnews_geopolitics_energy",
+        "Geopolitics Wire",
+        (
+            "https://news.google.com/rss/search?"
+            "q=(%22Strait+of+Hormuz%22+OR+%22Persian+Gulf%22+OR+%22Red+Sea%22+OR+tanker+OR+"
+            "pipeline+OR+refinery+OR+%22Black+Sea%22+OR+Crimea+OR+%22drone+strike%22+OR+%22missile+strike%22)+"
+            "AND+(attack+OR+strike+OR+explosion+OR+oil+OR+shipping)+when:2d"
+            "&hl=en-US&gl=US&ceid=US:en"
+        ),
+        10,
+        36,
+        4,
+    ),
+    (
+        "gnews_wallstreet_banks",
+        "Wall Street Desk",
+        (
+            "https://news.google.com/rss/search?"
+            "q=(%22JPMorgan%22+OR+%22Goldman+Sachs%22+OR+%22Morgan+Stanley%22+OR+"
+            "%22Bank+of+America%22+OR+%22Citigroup%22+OR+%22BlackRock%22)+"
+            "AND+(Fed+OR+oil+OR+recession+OR+yields+OR+equities+OR+target+OR+forecast)+when:2d"
+            "&hl=en-US&gl=US&ceid=US:en"
+        ),
+        10,
+        36,
+        4,
+    ),
     (
         "gnews_global_equities",
         "Google News Equities",
@@ -446,6 +499,26 @@ BREAKING_KEYWORDS = [
     "boj",
     "pboc",
     "stimulus",
+    "strait of hormuz",
+    "persian gulf",
+    "red sea",
+    "black sea",
+    "crimea",
+    "tanker",
+    "pipeline",
+    "refinery",
+    "blockade",
+    "missile",
+    "drone strike",
+    "explosion",
+    "opec",
+    "brent",
+    "wti",
+    "jpmorgan",
+    "goldman sachs",
+    "morgan stanley",
+    "bank of america",
+    "blackrock",
 ]
 
 # Central-bank releases that should outrank ordinary headlines of the same age
@@ -568,7 +641,7 @@ SELECT_SYSTEM_PROMPT = """你是财经新闻主编，读者是完全不懂金融
 你会收到最多 30 条英文财经新闻候选，每条含 id、title、src（来源）、time（北京时间）、has_text（是否拿到了正文）、hint（正文开头）。
 任务：挑出对普通人的钱（美股、A股/港股、日股、黄金、比特币、美元、原油与利率）影响最大的 12 条，按重要性从高到低排序；前 8 条是主简报，后 4 条是备用替补。
 规则：
-1. 优先选：央行利率决议与官员表态、美联储买债/缩表、通胀/就业/GDP 等重磅数据、关税与地缘冲突、大盘大涨大跌及其原因。
+1. 优先选：央行利率决议与官员表态、美联储买债/缩表、通胀/就业/GDP 等重磅数据、影响原油/航运/避险的突发地缘冲突与基础设施/油轮袭击（如波斯湾/红海/黑海/海峡封锁）、顶级投行机构（摩根大通、高盛、摩根士丹利、美银、贝莱德等）带明确数字或预测调整的市场快评、以及股指与大宗商品期货（WTI/布伦特原油、天然气、铜、黄金）剧烈波动。
 2. priority=true 的央行一手原文（尤其 FOMC 决议、NY Fed RMP / reserve management purchases）默认必选，除非与另一选条完全重复；has_text=false 不代表正文不可得，正文会在解读阶段补抓。
 3. 必须剔除：个人理财问答、单个公司八卦、监管个案处罚、纯观点评论、没有新信息的日程预告、例行市场展望/每日中间价/行情汇总、围绕支撑阻力位和价格目标的技术分析/交易复盘、与金融无关的内容。
 4. 同一件事只留一条，优先留 has_text 为 true、has_numbers 为 true、数字更具体的那条。
