@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import {
   ACCESS_KEY_STORAGE_KEY,
   APP_VERSION,
@@ -17,7 +19,8 @@ import { checkForAppUpdate } from './utils/updater';
 import {
   ensureNotificationChannel,
   evaluateAlerts,
-  maybeSendLocalNotification
+  maybeSendLocalNotification,
+  maybeSendNewsNotifications
 } from './utils/notifications';
 
 export default function App() {
@@ -87,6 +90,7 @@ export default function App() {
           const rawNewsEnv = await newsRes.json();
           const unwrappedNews = await unwrapEnvelope(rawNewsEnv, keyToUse);
           setNewsData(unwrappedNews.data);
+          maybeSendNewsNotifications(unwrappedNews.data);
         } catch {
           // News is optional; keep dashboard working even if news decrypt fails
         }
@@ -117,6 +121,24 @@ export default function App() {
     runUpdateCheck();
   }, [fetchAllData, runUpdateCheck]);
 
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return undefined;
+    let handle = null;
+    LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+      const targetTab = event?.notification?.extra?.tab;
+      if (targetTab && ['home', 'macro', 'bubble', 'news'].includes(targetTab)) {
+        setActiveTab(targetTab);
+      }
+    }).then((listener) => {
+      handle = listener;
+    });
+    return () => {
+      if (handle && typeof handle.remove === 'function') {
+        handle.remove();
+      }
+    };
+  }, []);
+
   const handleSaveKey = (newKey) => {
     localStorage.setItem(ACCESS_KEY_STORAGE_KEY, newKey);
     fetchAllData(newKey);
@@ -130,6 +152,9 @@ export default function App() {
   };
 
   const hasSavedKey = Boolean(localStorage.getItem(ACCESS_KEY_STORAGE_KEY));
+  const latestNewsItem = Array.isArray(newsData?.items) && newsData.items.length > 0
+    ? [...newsData.items].sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0))[0]
+    : null;
 
   if (locked) {
     return (
@@ -269,6 +294,7 @@ export default function App() {
         onCheckUpdate={runUpdateCheck}
         dataUpdatedAt={data?.updated_at}
         newsUpdatedAt={newsData?.updated_at}
+        latestNewsItem={latestNewsItem}
       />
     </div>
   );

@@ -1,6 +1,6 @@
 {
-  "version": "3.2.3",
+  "version": "3.2.4",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.2.3：大事按新闻时间从新到旧排序，新增\"更多快讯\"板块，最多再看30条翻译好的要闻。",
-  "updated_at": "2026-12-15 15:30:00"
+  "release_notes": "v3.2.4：全新桌面图标；固定安装包签名支持后续直接覆盖更新；新增重要财经新闻摘要通知（展开可读结论与关键数据）；扩展 WSJ/Bloomberg/Reuters/欧央行/日本央行等权威信息源。",
+  "updated_at": "2026-12-18 10:40:00"
 }

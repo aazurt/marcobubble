@@ -1,6 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { APP_VERSION } from '../config';
-import { sendTestNotification } from '../utils/notifications';
+import {
+  getNotificationPrefs,
+  saveNotificationPrefs,
+  sendTestNotification
+} from '../utils/notifications';
 
 export default function SettingsModal({
   isOpen,
@@ -13,10 +17,18 @@ export default function SettingsModal({
   checkingUpdate,
   onCheckUpdate,
   dataUpdatedAt,
-  newsUpdatedAt
+  newsUpdatedAt,
+  latestNewsItem
 }) {
   const [newKey, setNewKey] = useState('');
   const [testMsg, setTestMsg] = useState('');
+  const [prefs, setPrefs] = useState(() => getNotificationPrefs());
+
+  useEffect(() => {
+    if (isOpen) {
+      setPrefs(getNotificationPrefs());
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -28,9 +40,14 @@ export default function SettingsModal({
     onClose();
   };
 
+  const handleTogglePref = (field) => {
+    const next = saveNotificationPrefs({ [field]: !prefs[field] });
+    setPrefs(next);
+  };
+
   const handleTestNotify = async () => {
-    setTestMsg('正在发送测试通知...');
-    const res = await sendTestNotification();
+    setTestMsg('正在发送新闻摘要测试通知...');
+    const res = await sendTestNotification(latestNewsItem);
     setTestMsg(res.message);
   };
 
@@ -93,6 +110,39 @@ export default function SettingsModal({
         </section>
 
         <section className="modal-section">
+          <div className="modal-section-title">通知设置</div>
+          <label className="settings-row settings-toggle-row">
+            <span>重要大事摘要通知</span>
+            <input
+              type="checkbox"
+              className="settings-toggle"
+              checked={prefs.newsSummary}
+              onChange={() => handleTogglePref('newsSummary')}
+            />
+          </label>
+          <label className="settings-row settings-toggle-row">
+            <span>贵不贵 / 钱松不松提醒</span>
+            <input
+              type="checkbox"
+              className="settings-toggle"
+              checked={prefs.valuationAlerts}
+              onChange={() => handleTogglePref('valuationAlerts')}
+            />
+          </label>
+          <div className="settings-hint">
+            小米 HyperOS 需在「设置 → 应用管理 → marcobubble → 通知管理」中打开「允许通知」与「悬浮通知」。
+          </div>
+          <button
+            type="button"
+            className="secondary-action-btn"
+            onClick={handleTestNotify}
+          >
+            发送一条新闻摘要测试通知
+          </button>
+          {testMsg && <div className="test-msg">{testMsg}</div>}
+        </section>
+
+        <section className="modal-section">
           <div className="modal-section-title">访问密码</div>
           <div className="settings-hint">
             数据{isEncrypted ? '已加密，只有输入密码才能看' : '未加密，任何人都能看'}。
@@ -123,21 +173,6 @@ export default function SettingsModal({
               退出并清除密码
             </button>
           )}
-        </section>
-
-        <section className="modal-section">
-          <div className="modal-section-title">小米 / 安卓通知测试</div>
-          <div className="settings-hint">
-            小米 HyperOS 需在「设置 → 应用管理 → marcobubble → 通知管理」中打开「允许通知」与「悬浮通知」。
-          </div>
-          <button
-            type="button"
-            className="secondary-action-btn"
-            onClick={handleTestNotify}
-          >
-            发送一条测试弹窗通知
-          </button>
-          {testMsg && <div className="test-msg">{testMsg}</div>}
         </section>
       </div>
     </div>

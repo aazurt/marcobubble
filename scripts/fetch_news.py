@@ -88,6 +88,7 @@ NYFED_MAX_AGE_HOURS = 120
 
 # (feed name, default source, url, max items, max age in hours, candidate cap)
 RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
+    # --- Tier 0: Major Central Banks (primary official full text, zero paywall) ---
     (
         "fed_press",
         "Federal Reserve",
@@ -97,28 +98,61 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         4,
     ),
     (
-        "investinglive",
-        "investingLive",
-        "https://investinglive.com/feed/",
-        25,
-        36,
+        "ecb_press",
+        "ECB",
+        "https://www.ecb.europa.eu/rss/press.html",
+        8,
+        96,
+        3,
+    ),
+    (
+        "boj_en",
+        "Bank of Japan",
+        "https://www.boj.or.jp/en/rss/whatsnew.xml",
+        8,
+        96,
+        3,
+    ),
+    (
+        "boe_news",
+        "Bank of England",
+        "https://www.bankofengland.co.uk/rss/news",
+        6,
+        96,
+        2,
+    ),
+    # --- Tier 1: Global Authoritative Financial Media (WSJ / Bloomberg / FT / Reuters) ---
+    (
+        "wsj_markets",
+        "WSJ",
+        "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain",
         10,
-    ),
-    (
-        "cnbc_economy",
-        "CNBC",
-        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258",
-        12,
-        48,
-        5,
-    ),
-    (
-        "cnbc_finance",
-        "CNBC",
-        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664",
-        12,
-        48,
+        36,
         4,
+    ),
+    (
+        "wsj_economy",
+        "WSJ",
+        "https://feeds.content.dowjones.io/public/rss/socialeconomyfeed",
+        8,
+        48,
+        3,
+    ),
+    (
+        "bloomberg_markets",
+        "Bloomberg",
+        "https://feeds.bloomberg.com/markets/news.rss",
+        10,
+        36,
+        4,
+    ),
+    (
+        "bloomberg_econ",
+        "Bloomberg",
+        "https://feeds.bloomberg.com/economics/news.rss",
+        8,
+        48,
+        3,
     ),
     (
         "ft_markets",
@@ -126,7 +160,52 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         "https://www.ft.com/markets?format=rss",
         10,
         36,
+        3,
+    ),
+    (
+        "reuters_gnews",
+        "Reuters",
+        (
+            "https://news.google.com/rss/search?"
+            "q=site:reuters.com+(markets+OR+Fed+OR+inflation+OR+economy+OR+China+OR+Japan)+when:2d"
+            "&hl=en-US&gl=US&ceid=US:en"
+        ),
+        10,
+        36,
         4,
+    ),
+    # --- Tier 1.5: Open Full-Text Market & Macro Wires (high fact-grounding rate) ---
+    (
+        "cnbc_economy",
+        "CNBC",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258",
+        12,
+        48,
+        4,
+    ),
+    (
+        "cnbc_finance",
+        "CNBC",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664",
+        12,
+        48,
+        3,
+    ),
+    (
+        "investinglive",
+        "investingLive",
+        "https://investinglive.com/feed/",
+        20,
+        36,
+        6,
+    ),
+    (
+        "fxstreet",
+        "FXStreet",
+        "https://www.fxstreet.com/rss/news",
+        12,
+        24,
+        3,
     ),
     (
         "mw_bulletins",
@@ -134,15 +213,24 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         "https://feeds.content.dowjones.io/public/rss/mw_bulletins",
         8,
         36,
-        3,
+        2,
     ),
+    # --- Regional & Cross-Asset Specialists (China / Energy / Crypto) ---
     (
         "scmp_china_economy",
         "SCMP",
         "https://www.scmp.com/rss/318421/feed",
         10,
         36,
-        4,
+        3,
+    ),
+    (
+        "oilprice",
+        "OilPrice",
+        "https://oilprice.com/rss/main",
+        8,
+        48,
+        2,
     ),
     (
         "cointelegraph",
@@ -150,7 +238,7 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         "https://cointelegraph.com/rss",
         10,
         24,
-        3,
+        2,
     ),
     (
         "gnews_macro_fed_gold_btc",
@@ -163,7 +251,7 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         ),
         10,
         36,
-        3,
+        2,
     ),
     (
         "gnews_global_equities",
@@ -176,7 +264,7 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         ),
         10,
         36,
-        3,
+        2,
     ),
 ]
 
