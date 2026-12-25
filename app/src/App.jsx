@@ -259,6 +259,7 @@ export default function App() {
         {data && activeTab === 'home' && (
           <HomeTab
             data={data}
+            newsData={newsData}
             onNavigate={setActiveTab}
             onOpenPortfolio={() => setPortfolioOpen(true)}
             portfolioTick={portfolioTick}

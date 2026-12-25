@@ -712,6 +712,76 @@ def build_cross_signals(
     return signals
 
 
+
+def fetch_report_snapshots(fred: Fred) -> dict[str, Any]:
+    """Best-effort official FRED snapshots for US NFP, CPI, Core PCE, and Retail Sales."""
+    snapshots: dict[str, Any] = {}
+    start_2y = (datetime.now(timezone.utc) - timedelta(days=500)).strftime("%Y-%m-%d")
+
+    try:
+        payems = fetch_fred_series(fred, "PAYEMS", start_2y).dropna()
+        if len(payems) >= 3:
+            diff_k = round(float(payems.iloc[-1] - payems.iloc[-2]), 1)
+            prev_k = round(float(payems.iloc[-2] - payems.iloc[-3]), 1)
+            dt_str = payems.index[-1].strftime("%Y-%m")
+            snapshots["us_nfp"] = {
+                "headline": f"美国非农新增就业 {diff_k:+.1f} 万人（{dt_str}）",
+                "takeaway": "就业偏热容易推迟降息，就业明显走弱则增加衰退担忧。",
+                "detail": f"官方统计显示最新一期非农新增 {diff_k:+.1f} 万人（前值 {prev_k:+.1f} 万人）。",
+                "facts": [
+                    {"label": "本期新增", "value": f"{diff_k:+.1f}万人"},
+                    {"label": "前值", "value": f"{prev_k:+.1f}万人"},
+                ],
+                "source": "FRED / 美国劳工部",
+            }
+    except Exception as exc:
+        print(f"Warning: PAYEMS snapshot skipped: {exc}")
+
+    for key, sid, title, unit_note in [
+        ("us_cpi", "CPIAUCSL", "美国 CPI 同比", "物价同比高于 3% 通常压制降息预期，回落则利好股债。"),
+        ("us_pce", "PCEPILFE", "美国核心 PCE 同比", "美联储最看重的通胀指标，向 2% 靠拢越利好宽松。"),
+    ]:
+        try:
+            s = fetch_fred_series(fred, sid, start_2y).dropna()
+            if len(s) >= 14:
+                yoy = round(float((s.iloc[-1] / s.iloc[-13] - 1.0) * 100.0), 2)
+                prev_yoy = round(float((s.iloc[-2] / s.iloc[-14] - 1.0) * 100.0), 2)
+                dt_str = s.index[-1].strftime("%Y-%m")
+                snapshots[key] = {
+                    "headline": f"{title} {yoy:.2f}%（{dt_str}）",
+                    "takeaway": unit_note,
+                    "detail": f"最新一期 {title} 为 {yoy:.2f}%（前值 {prev_yoy:.2f}%）。",
+                    "facts": [
+                        {"label": "最新同比", "value": f"{yoy:.2f}%"},
+                        {"label": "前值", "value": f"{prev_yoy:.2f}%"},
+                    ],
+                    "source": "FRED / 美国官方统计",
+                }
+        except Exception as exc:
+            print(f"Warning: {sid} snapshot skipped: {exc}")
+
+    try:
+        rs = fetch_fred_series(fred, "RSAFS", start_2y).dropna()
+        if len(rs) >= 3:
+            mom = round(float((rs.iloc[-1] / rs.iloc[-2] - 1.0) * 100.0), 2)
+            prev_mom = round(float((rs.iloc[-2] / rs.iloc[-3] - 1.0) * 100.0), 2)
+            dt_str = rs.index[-1].strftime("%Y-%m")
+            snapshots["us_retail"] = {
+                "headline": f"美国零售销售环比 {mom:+.2f}%（{dt_str}）",
+                "takeaway": "消费韧性强支撑美股盈利，但过热也会限制降息幅度。",
+                "detail": f"最新一期美国零售销售环比变化 {mom:+.2f}%（前值 {prev_mom:+.2f}%）。",
+                "facts": [
+                    {"label": "本期环比", "value": f"{mom:+.2f}%"},
+                    {"label": "前值", "value": f"{prev_mom:+.2f}%"},
+                ],
+                "source": "FRED / 美国商务部",
+            }
+    except Exception as exc:
+        print(f"Warning: RSAFS snapshot skipped: {exc}")
+
+    return snapshots
+
+
 def main() -> None:
     api_key = os.environ.get("FRED_API_KEY", "").strip()
     if not api_key:
@@ -730,6 +800,7 @@ def main() -> None:
     regions = build_regions(world_bubble)
     summary = build_plain_summary(macro_pulse, world_bubble)
     cross_signals = build_cross_signals(macro_pulse, world_bubble)
+    report_snapshots = fetch_report_snapshots(fred)
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     payload = {
@@ -740,6 +811,7 @@ def main() -> None:
         "macro_pulse": macro_pulse,
         "world_bubble": world_bubble,
         "cross_signals": cross_signals,
+        "report_snapshots": report_snapshots,
     }
 
     encrypted = write_payload_envelope(ENC_OUTPUT_PATH, payload, access_key)

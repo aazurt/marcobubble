@@ -1,6 +1,6 @@
 {
-  "version": "3.3.0",
+  "version": "3.3.1",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.3.0：新增重大宏观日程预告（FOMC/CPI/非农/欧央行/日本央行）；新增纯本地我的仓位体检与自定义资产提醒；新增安卓原生 WorkManager 锁屏后台静默推送（每30分钟自动查新闻）与每日早8点/晚8点简报。",
-  "updated_at": "2026-12-25 11:30:00"
+  "release_notes": "v3.3.1：中美重磅国家与行业报告升级——未来2周预告（新增中国官方PMI/CPI/社融/LPR/三驾马车/进出口、美国非农/CPI/核心PCE/ISM/零售及OPEC原油月报），发布后自动生成摘要并保留展示7天。",
+  "updated_at": "2026-12-25 11:40:00"
 }

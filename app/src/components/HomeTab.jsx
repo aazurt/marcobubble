@@ -2,26 +2,38 @@ import React, { useState } from 'react';
 import WorldMap from './WorldMap';
 import TempBar from './TempBar';
 import { assetTemp, buildVerdict, evaluateCrossSignalsFull } from '../utils/plain';
-import { getUpcomingMacroEvents } from '../utils/macroCalendar';
+import { getMacroReportBoard } from '../utils/macroCalendar';
 import {
   evaluateCustomAlerts,
   evaluatePortfolioHealth,
   loadPortfolio
 } from '../utils/portfolio';
 
-export default function HomeTab({ data, onNavigate, onOpenPortfolio, portfolioTick }) {
+export default function HomeTab({
+  data,
+  newsData,
+  onNavigate,
+  onOpenPortfolio,
+  portfolioTick
+}) {
   const [openSignalId, setOpenSignalId] = useState(null);
   const [radarExpanded, setRadarExpanded] = useState(false);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
+  const [calendarTab, setCalendarTab] = useState('upcoming');
 
   const verdict = buildVerdict(data);
   const { triggered: crossSignals, allRules } = evaluateCrossSignalsFull(data);
-  const upcomingEvents = getUpcomingMacroEvents(data?.upcoming_events, 5);
-  const nextEvent = upcomingEvents[0] || null;
+  const { upcoming: upcomingReports, recent: recentReports } = getMacroReportBoard(
+    newsData,
+    data?.report_snapshots
+  );
+  const nextEvent = upcomingReports[0] || null;
+  const latestPublishedWithDigest =
+    recentReports.find((r) => r.digest) || recentReports[0] || null;
+
   const assets = data.world_bubble || [];
   const regions = data.regions || [];
 
-  // Re-read local portfolio when portfolioTick changes
   const alloc = portfolioTick >= 0 ? loadPortfolio() : {};
   const portfolioHealth = evaluatePortfolioHealth(alloc, assets, data?.macro_pulse?.score);
   const customHits = evaluateCustomAlerts(assets);
@@ -58,8 +70,10 @@ export default function HomeTab({ data, onNavigate, onOpenPortfolio, portfolioTi
         </div>
       </section>
 
-      {nextEvent && (
-        <section className={`data-card calendar-card ${nextEvent.isSoon ? 'calendar-soon' : ''}`}>
+      {(upcomingReports.length > 0 || recentReports.length > 0) && (
+        <section
+          className={`data-card calendar-card ${nextEvent?.isSoon ? 'calendar-soon' : ''}`}
+        >
           <button
             type="button"
             className="resonance-radar-bar"
@@ -67,36 +81,126 @@ export default function HomeTab({ data, onNavigate, onOpenPortfolio, portfolioTi
             aria-expanded={calendarExpanded}
           >
             <span className="resonance-radar-left">
-              <span className={`calendar-badge ${nextEvent.isSoon ? 'soon' : ''}`}>
-                {nextEvent.countdown}
+              <span className={`calendar-badge ${nextEvent?.isSoon ? 'soon' : ''}`}>
+                {nextEvent ? nextEvent.countdown : '本周摘要'}
               </span>
-              <span className="calendar-next-title">{nextEvent.title}</span>
+              <span className="calendar-next-title">
+                {nextEvent ? nextEvent.title : latestPublishedWithDigest?.title}
+              </span>
             </span>
             <span className="resonance-radar-right">
               <span className="resonance-radar-status">
-                {nextEvent.date.slice(5)} {nextEvent.time}
+                预告 {upcomingReports.length} · 已出 {recentReports.length}
               </span>
               <span className="chevron">{calendarExpanded ? '▲' : '▼'}</span>
             </span>
           </button>
 
-          {nextEvent.isSoon && !calendarExpanded && (
-            <p className="calendar-watch-inline">{nextEvent.watch}</p>
+          {!calendarExpanded && nextEvent?.isSoon && (
+            <p className="calendar-watch-inline">
+              [{nextEvent.region}] {nextEvent.date.slice(5)} {nextEvent.time} · {nextEvent.watch}
+            </p>
+          )}
+
+          {!calendarExpanded && latestPublishedWithDigest?.digest && (
+            <div className="recent-digest-preview">
+              <span className="digest-pill">本周已出</span>
+              <span>
+                <strong>{latestPublishedWithDigest.title}</strong>：
+                {latestPublishedWithDigest.digest.takeaway ||
+                  latestPublishedWithDigest.digest.title}
+              </span>
+            </div>
           )}
 
           {calendarExpanded && (
-            <div className="calendar-list">
-              {upcomingEvents.map((ev, i) => (
-                <div key={`${ev.date}-${ev.title}-${i}`} className="calendar-row">
-                  <div className="calendar-row-top">
-                    <strong>{ev.title}</strong>
-                    <span className="calendar-row-time">
-                      {ev.date} {ev.time}（{ev.countdown}）
-                    </span>
+            <div className="calendar-expanded-wrap">
+              <div className="calendar-subtabs">
+                <button
+                  type="button"
+                  className={`calendar-subtab ${calendarTab === 'upcoming' ? 'active' : ''}`}
+                  onClick={() => setCalendarTab('upcoming')}
+                >
+                  未来 2 周预告 ({upcomingReports.length})
+                </button>
+                <button
+                  type="button"
+                  className={`calendar-subtab ${calendarTab === 'recent' ? 'active' : ''}`}
+                  onClick={() => setCalendarTab('recent')}
+                >
+                  近 1 周已发布摘要 ({recentReports.length})
+                </button>
+              </div>
+
+              {calendarTab === 'upcoming' ? (
+                upcomingReports.length > 0 ? (
+                  <div className="calendar-list">
+                    {upcomingReports.map((ev, i) => (
+                      <div key={`${ev.date}-${ev.title}-${i}`} className="calendar-row">
+                        <div className="calendar-row-top">
+                          <span>
+                            <span className="region-chip">{ev.region}</span>{' '}
+                            <strong>{ev.title}</strong>
+                          </span>
+                          <span className="calendar-row-time">
+                            {ev.date.slice(5)} {ev.time}（{ev.countdown}）
+                          </span>
+                        </div>
+                        <div className="calendar-row-watch">{ev.watch}</div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="calendar-row-watch">{ev.watch}</div>
+                ) : (
+                  <div className="portfolio-empty">未来 2 周暂无排期重磅报告。</div>
+                )
+              ) : recentReports.length > 0 ? (
+                <div className="calendar-list">
+                  {recentReports.map((ev, i) => (
+                    <div key={`${ev.date}-${ev.title}-${i}`} className="calendar-row">
+                      <div className="calendar-row-top">
+                        <span>
+                          <span className="region-chip">{ev.region}</span>{' '}
+                          <strong>{ev.title}</strong>
+                        </span>
+                        <span className="calendar-row-time">
+                          {ev.date.slice(5)}（{ev.daysAgoLabel}）
+                        </span>
+                      </div>
+                      {ev.digest ? (
+                        <div className="report-digest-body">
+                          {ev.digest.takeaway && (
+                            <div className="report-digest-takeaway">
+                              结论：{ev.digest.takeaway}
+                            </div>
+                          )}
+                          {ev.digest.what && (
+                            <div className="calendar-row-watch">{ev.digest.what}</div>
+                          )}
+                          {!ev.digest.takeaway && !ev.digest.what && ev.digest.title && (
+                            <div className="calendar-row-watch">{ev.digest.title}</div>
+                          )}
+                          {Array.isArray(ev.digest.facts) && ev.digest.facts.length > 0 && (
+                            <div className="resonance-evidence" style={{ marginTop: 4, paddingTop: 4 }}>
+                              {ev.digest.facts.map((f, idx) => (
+                                <span key={idx} className="resonance-pill">
+                                  {f.label ? `${f.label} ` : ''}
+                                  {f.value}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="calendar-row-watch">
+                          已过发布时间，等待权威快讯或官方统计同步摘要（{ev.watch}）
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
+              ) : (
+                <div className="portfolio-empty">过去 7 天内暂无已发布的重磅报告。</div>
+              )}
             </div>
           )}
         </section>
