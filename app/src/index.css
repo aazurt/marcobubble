@@ -1267,3 +1267,150 @@ button {
   border-radius: 6px;
   padding: 3px 8px;
 }
+
+.resonance-radar-bar {
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.resonance-radar-left,
+.resonance-radar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.radar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.radar-dot.active {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+}
+
+.radar-dot.calm {
+  background: #10b981;
+}
+
+.resonance-radar-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.radar-rules-list {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.radar-rule-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.radar-rule-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+}
+
+.radar-rule-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.radar-rule-badge {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.radar-rule-cond {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.backtest-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+}
+
+.backtest-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+
+.backtest-empty {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.backtest-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.backtest-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.backtest-cheap {
+  border-left: 3px solid #10b981;
+}
+
+.backtest-hot {
+  border-left: 3px solid #ef4444;
+}
+
+.backtest-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.backtest-card-head strong {
+  color: var(--text);
+}
+
+.backtest-stat {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.backtest-last {
+  font-size: 12px;
+  color: var(--muted);
+}

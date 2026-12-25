@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import WorldMap from './WorldMap';
 import TempBar from './TempBar';
-import { assetTemp, buildVerdict, evaluateCrossSignals } from '../utils/plain';
+import { assetTemp, buildVerdict, evaluateCrossSignalsFull } from '../utils/plain';
 
 export default function HomeTab({ data, onNavigate }) {
   const [openSignalId, setOpenSignalId] = useState(null);
+  const [radarExpanded, setRadarExpanded] = useState(false);
   const verdict = buildVerdict(data);
-  const crossSignals = evaluateCrossSignals(data);
+  const { triggered: crossSignals, allRules } = evaluateCrossSignalsFull(data);
   const assets = data.world_bubble || [];
   const regions = data.regions || [];
 
@@ -42,9 +43,32 @@ export default function HomeTab({ data, onNavigate }) {
         </div>
       </section>
 
-      {crossSignals.length > 0 && (
-        <section className="data-card resonance-card">
-          <h3 className="card-title">跨资产共振警报</h3>
+      <section className="data-card resonance-card">
+        <button
+          type="button"
+          className="resonance-radar-bar"
+          onClick={() => setRadarExpanded((v) => !v)}
+          aria-expanded={radarExpanded}
+        >
+          <span className="resonance-radar-left">
+            <span
+              className={`radar-dot ${crossSignals.length > 0 ? 'active' : 'calm'}`}
+            />
+            <span className="card-title" style={{ margin: 0 }}>
+              跨资产共振雷达
+            </span>
+          </span>
+          <span className="resonance-radar-right">
+            <span className="resonance-radar-status">
+              {crossSignals.length > 0
+                ? `触发 ${crossSignals.length} 项`
+                : `6 项均正常`}
+            </span>
+            <span className="chevron">{radarExpanded ? '▲' : '▼'}</span>
+          </span>
+        </button>
+
+        {crossSignals.length > 0 && (
           <div className="resonance-list">
             {crossSignals.map((sig) => {
               const isOpen = openSignalId === sig.id;
@@ -62,7 +86,11 @@ export default function HomeTab({ data, onNavigate }) {
                     <span className="resonance-head-main">
                       <span
                         className="resonance-tag"
-                        style={{ color: sig.color, borderColor: `${sig.color}55`, background: `${sig.color}18` }}
+                        style={{
+                          color: sig.color,
+                          borderColor: `${sig.color}55`,
+                          background: `${sig.color}18`
+                        }}
                       >
                         {sig.tag}
                       </span>
@@ -84,8 +112,29 @@ export default function HomeTab({ data, onNavigate }) {
               );
             })}
           </div>
-        </section>
-      )}
+        )}
+
+        {radarExpanded && (
+          <div className="radar-rules-list">
+            {allRules.map((rule) => (
+              <div key={rule.id} className="radar-rule-row">
+                <div className="radar-rule-top">
+                  <span className="radar-rule-name">{rule.tag}</span>
+                  <span
+                    className="radar-rule-badge"
+                    style={{
+                      color: rule.triggered ? rule.color : '#94a3b8'
+                    }}
+                  >
+                    {rule.triggered ? '已触发' : '未触发'}
+                  </span>
+                </div>
+                <div className="radar-rule-cond">{rule.condition}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <div className="fold-split-grid">
         <section className="data-card">

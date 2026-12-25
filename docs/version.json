@@ -1,6 +1,6 @@
 {
-  "version": "3.2.5",
+  "version": "3.2.6",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.2.5：新增跨资产共振警报（滞胀警报、能源异动、高危背离、避险升温、顺风窗口、经济转暖），首页直接给大白话预警并接入系统通知；支持无缝覆盖更新。",
-  "updated_at": "2026-12-25 11:10:00"
+  "release_notes": "v3.2.6：新增近 5 年历史信号回测（展示亮便宜/太贵灯后 3 个月真实涨跌与概率）；首页跨资产共振雷达支持随时展开查看 6 项监控实时状态，并与今日结论保持一致。",
+  "updated_at": "2026-12-25 11:20:00"
 }

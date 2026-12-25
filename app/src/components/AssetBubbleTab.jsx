@@ -15,17 +15,90 @@ function formatPrice(price) {
   return num.toFixed(2);
 }
 
-function formatSignedPct(val) {
+function formatSignedPct(val, decimals = 2) {
   if (val == null) return '--';
   const num = Number(val);
   const sign = num > 0 ? '+' : '';
-  return `${sign}${num.toFixed(2)}%`;
+  return `${sign}${num.toFixed(decimals)}%`;
 }
 
 function describeDeviation(dev) {
   if (dev == null) return '';
   const num = Number(dev);
   return `比近200天均价${num >= 0 ? '高' : '低'} ${Math.abs(num).toFixed(1)}%`;
+}
+
+function BacktestPanel({ backtest }) {
+  if (!backtest) {
+    return (
+      <div className="backtest-box">
+        <div className="backtest-title">近 5 年信号回测</div>
+        <div className="backtest-empty">
+          下次行情数据更新后将自动展示过去 5 年亮「太贵 / 便宜」后的真实涨跌表现。
+        </div>
+      </div>
+    );
+  }
+
+  const cheap = backtest.cheap;
+  const hot = backtest.hot;
+
+  return (
+    <div className="backtest-box">
+      <div className="backtest-title">近 {backtest.window_years || 5} 年历史信号回测</div>
+      <div className="backtest-grid">
+        <div className="backtest-card backtest-cheap">
+          <div className="backtest-card-head">
+            <span>亮「便宜」灯 (≤25分)</span>
+            <strong>{cheap?.count || 0} 次</strong>
+          </div>
+          {cheap && cheap.count > 0 ? (
+            <>
+              <div className="backtest-stat">
+                之后 3 个月平均{' '}
+                <strong style={{ color: cheap.avg_3m >= 0 ? '#10b981' : '#ef4444' }}>
+                  {formatSignedPct(cheap.avg_3m, 1)}
+                </strong>
+                （上涨概率 {cheap.up_rate_3m}%）
+              </div>
+              {cheap.last_date && (
+                <div className="backtest-last">
+                  最近一次 {cheap.last_date}：3 个月后 {formatSignedPct(cheap.last_3m, 1)}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="backtest-last">近 5 年未触及深度便宜区</div>
+          )}
+        </div>
+
+        <div className="backtest-card backtest-hot">
+          <div className="backtest-card-head">
+            <span>亮「太贵」灯 (≥75分)</span>
+            <strong>{hot?.count || 0} 次</strong>
+          </div>
+          {hot && hot.count > 0 ? (
+            <>
+              <div className="backtest-stat">
+                之后 3 个月平均{' '}
+                <strong style={{ color: hot.avg_3m <= 0 ? '#ef4444' : '#f59e0b' }}>
+                  {formatSignedPct(hot.avg_3m, 1)}
+                </strong>
+                （回调概率 {hot.down_rate_3m}%）
+              </div>
+              {hot.last_date && (
+                <div className="backtest-last">
+                  最近一次 {hot.last_date}：3 个月后 {formatSignedPct(hot.last_3m, 1)}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="backtest-last">近 5 年未触及极端过热区</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function AssetBubbleTab({ assets }) {
@@ -109,9 +182,8 @@ export default function AssetBubbleTab({ assets }) {
                       </div>
                     )}
                   </div>
-                  <p>
-                    价格比均价高得越多、买盘越热（RSI 高于 70）、市盈率越高，就越贵。
-                  </p>
+
+                  <BacktestPanel backtest={asset.backtest} />
                 </div>
               )}
             </article>

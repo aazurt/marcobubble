@@ -185,6 +185,80 @@ def calc_wilder_weekly_rsi(daily_close: pd.Series, period: int = 14) -> float:
     return round(float(np.clip(latest.iloc[-1], 0.0, 100.0)), 1)
 
 
+
+def calc_asset_backtest(close: pd.Series, dev_series: pd.Series) -> dict[str, Any]:
+    """Backtest historical >=75 (hot) and <=25 (cheap) weekly signals over the last 5 years."""
+    weekly_close = close.resample("W-FRI").last().dropna()
+    weekly_dev = dev_series.resample("W-FRI").last().dropna()
+    df = pd.concat({"close": weekly_close, "dev": weekly_dev}, axis=1).dropna()
+    if len(df) < 80:
+        return {"window_years": 5, "hot": {"count": 0}, "cheap": {"count": 0}}
+
+    delta = df["close"].diff()
+    gain = delta.clip(lower=0.0)
+    loss = -delta.clip(upper=0.0)
+    avg_gain = gain.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    rsi = rsi.where(avg_loss != 0.0, np.where(avg_gain > 0.0, 100.0, 50.0))
+
+    # Rolling 5Y (260w, min 52w) percentile of MA200 deviation with zero look-ahead
+    dev_vals = df["dev"].to_numpy(dtype=float)
+    dev_pct = np.full(len(dev_vals), np.nan, dtype=float)
+    for i in range(len(dev_vals)):
+        start_i = max(0, i - 259)
+        if i - start_i + 1 < 52:
+            continue
+        win = dev_vals[start_i : i + 1]
+        dev_pct[i] = float((win <= dev_vals[i]).mean() * 100.0)
+
+    df["score"] = pd.Series(dev_pct, index=df.index) * 0.55 + rsi * 0.45
+    df["fwd_1m"] = (df["close"].shift(-4) / df["close"] - 1.0) * 100.0
+    df["fwd_3m"] = (df["close"].shift(-13) / df["close"] - 1.0) * 100.0
+
+    cutoff = df.index.max() - pd.DateOffset(years=5)
+    recent = df[(df.index >= cutoff) & df["score"].notna() & df["fwd_3m"].notna()]
+
+    def summarize(cond_series: pd.Series, want_down: bool) -> dict[str, Any]:
+        hits = []
+        last_idx = -999
+        dates = recent.index.tolist()
+        for idx, (dt, is_hit) in enumerate(zip(dates, cond_series.tolist())):
+            if is_hit and (idx - last_idx) >= 12:
+                row = recent.iloc[idx]
+                hits.append({
+                    "date": dt.strftime("%Y-%m"),
+                    "r1m": float(row["fwd_1m"]) if pd.notna(row["fwd_1m"]) else 0.0,
+                    "r3m": float(row["fwd_3m"]),
+                })
+                last_idx = idx
+        if not hits:
+            return {"count": 0}
+        avg_1m = round(sum(h["r1m"] for h in hits) / len(hits), 1)
+        avg_3m = round(sum(h["r3m"] for h in hits) / len(hits), 1)
+        if want_down:
+            rate = round(sum(1 for h in hits if h["r3m"] < 0) / len(hits) * 100)
+            rate_key = "down_rate_3m"
+        else:
+            rate = round(sum(1 for h in hits if h["r3m"] > 0) / len(hits) * 100)
+            rate_key = "up_rate_3m"
+        return {
+            "count": len(hits),
+            "avg_1m": avg_1m,
+            "avg_3m": avg_3m,
+            rate_key: rate,
+            "last_date": hits[-1]["date"],
+            "last_3m": round(hits[-1]["r3m"], 1),
+        }
+
+    return {
+        "window_years": 5,
+        "hot": summarize(recent["score"] >= 75.0, want_down=True),
+        "cheap": summarize(recent["score"] <= 25.0, want_down=False),
+    }
+
+
 def fetch_fred_series(fred: Fred, series_id: str, start_date: str) -> pd.Series:
     s = fred.get_series(series_id, observation_start=start_date)
     s = pd.Series(s, dtype="float64")
@@ -426,6 +500,7 @@ def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, A
                     asset["name"], status, dev_latest, weekly_rsi, erp
                 ),
                 "sparkline": to_sparkline(close, points=30, decimals=2),
+                "backtest": calc_asset_backtest(close, dev_series),
             }
         )
 

@@ -46,7 +46,176 @@ export function indicatorPlain(item) {
   };
 }
 
-function buildHeadline(score, hasHot, hasCheap) {
+function fmtAssetEvidence(asset) {
+  if (!asset) return '';
+  const score = Math.round(Number(asset.bubble_score ?? 0));
+  const dev = Number(asset.ma200_dev ?? 0);
+  const sign = dev >= 0 ? '+' : '';
+  return `${asset.name} ${score}分（较均线 ${sign}${dev.toFixed(1)}%）`;
+}
+
+export function evaluateCrossSignalsFull(data) {
+  if (!data) return { triggered: [], allRules: [] };
+
+  const macroScore = Number(data?.macro_pulse?.score ?? 50);
+  const assets = Array.isArray(data?.world_bubble) ? data.world_bubble : [];
+  const bySymbol = Object.fromEntries(assets.map((a) => [a.symbol, a]));
+
+  const wti = bySymbol['CL=F'];
+  const brent = bySymbol['BZ=F'];
+  const ng = bySymbol['NG=F'];
+  const copper = bySymbol['HG=F'];
+  const gold = bySymbol['GLD'];
+  const bond = bySymbol['ZN=F'];
+  const spy = bySymbol['SPY'];
+  const qqq = bySymbol['QQQ'];
+
+  const scoreOf = (a) => (a && typeof a.bubble_score === 'number' ? a.bubble_score : null);
+  const devOf = (a) => (a && typeof a.ma200_dev === 'number' ? a.ma200_dev : null);
+
+  const oilHot =
+    (scoreOf(wti) !== null && scoreOf(wti) >= 65) ||
+    (scoreOf(brent) !== null && scoreOf(brent) >= 65);
+  const bondWeak = scoreOf(bond) !== null && scoreOf(bond) <= 40;
+  const oilRef = (scoreOf(brent) ?? -1) >= (scoreOf(wti) ?? -1) ? brent : wti;
+
+  const energyList = [wti, brent, ng].filter(Boolean);
+  const energyExtreme = energyList.filter(
+    (a) => (scoreOf(a) ?? 0) >= 75 || (devOf(a) ?? 0) >= 20
+  );
+
+  const usHot = [spy, qqq].filter((a) => (scoreOf(a) ?? 0) >= 70);
+
+  const safeStrong = [gold, bond].filter((a) => (scoreOf(a) ?? 0) >= 60);
+  const growthWeak =
+    (scoreOf(copper) !== null && scoreOf(copper) <= 40) ||
+    (scoreOf(spy) !== null && scoreOf(spy) <= 40 && scoreOf(qqq) !== null && scoreOf(qqq) <= 40);
+  const weakRefs = [copper, spy, qqq].filter((a) => scoreOf(a) !== null && scoreOf(a) <= 40);
+
+  const cheapCore = assets.filter(
+    (a) =>
+      ['美股', 'A股', '港股', '日股', '商品'].includes(a.category) &&
+      scoreOf(a) !== null &&
+      scoreOf(a) <= 30
+  );
+
+  const reflationHit =
+    !oilHot &&
+    macroScore >= 50 &&
+    scoreOf(copper) !== null &&
+    scoreOf(copper) >= 65 &&
+    scoreOf(spy) !== null &&
+    scoreOf(spy) >= 60;
+
+  const allRules = [
+    {
+      id: 'stagflation',
+      tone: 'hot',
+      color: TONE_COLORS.hot,
+      tag: '滞胀警报',
+      title: '油价和利率一起往上冲',
+      condition: '原油≥65分 且 10年美债期货≤40分',
+      summary: '能源变贵、借钱也变贵，股市和普通消费承压，别轻易追高。',
+      triggered: oilHot && bondWeak,
+      evidence: [fmtAssetEvidence(oilRef), fmtAssetEvidence(bond)].filter(Boolean)
+    },
+    {
+      id: 'energy_shock',
+      tone: 'hot',
+      color: TONE_COLORS.hot,
+      tag: '能源异动',
+      title: '能源价格冲得太猛了',
+      condition: '原油或天然气≥75分，或高于均线20%+',
+      summary: '原油或天然气远高于常年均价，可能推高物价并压缩降息空间。',
+      triggered: energyExtreme.length > 0,
+      evidence: (energyExtreme.length > 0 ? energyExtreme : energyList.slice(0, 2)).map(
+        fmtAssetEvidence
+      )
+    },
+    {
+      id: 'liquidity_divergence',
+      tone: 'hot',
+      color: TONE_COLORS.hot,
+      tag: '高危背离',
+      title: '钱在收紧，美股却还在高位',
+      condition: '钱松紧<45分 且 标普或纳指≥70分',
+      summary: '市场上的钱没变多，但美股已经偏贵，小心随时补跌。',
+      triggered: macroScore < 45 && usHot.length > 0,
+      evidence: [
+        `宏观流动性 ${Math.round(macroScore)}分`,
+        ...(usHot.length > 0 ? usHot : [spy, qqq].filter(Boolean)).map(fmtAssetEvidence)
+      ]
+    },
+    {
+      id: 'risk_off',
+      tone: 'warm',
+      color: TONE_COLORS.warm,
+      tag: '避险升温',
+      title: '大资金正在躲进避险资产',
+      condition: '黄金或美债≥60分 且 铜或美股≤40分',
+      summary: '黄金或美债走强，而铜和股市偏弱，说明市场在担心经济降温。',
+      triggered: safeStrong.length > 0 && growthWeak,
+      evidence: [
+        ...(safeStrong.length > 0 ? safeStrong.slice(0, 1) : [gold].filter(Boolean)),
+        ...(weakRefs.length > 0 ? weakRefs.slice(0, 2) : [copper].filter(Boolean))
+      ].map(fmtAssetEvidence)
+    },
+    {
+      id: 'tailwind_resonance',
+      tone: 'cold',
+      color: TONE_COLORS.cold,
+      tag: '顺风窗口',
+      title: '钱松又有便宜货，可以慢慢买',
+      condition: '钱松紧≥60分 且 有核心资产≤30分',
+      summary: '大环境水龙头开着，又有核心资产在低位，适合分批布局。',
+      triggered: macroScore >= 60 && cheapCore.length > 0,
+      evidence: [
+        `宏观流动性 ${Math.round(macroScore)}分`,
+        ...cheapCore.slice(0, 2).map(fmtAssetEvidence)
+      ]
+    },
+    {
+      id: 'reflation',
+      tone: 'cool',
+      color: TONE_COLORS.cool,
+      tag: '经济转暖',
+      title: '实体和股市一起转暖',
+      condition: '无滞胀、钱≥50分、铜≥65分 且 标普≥60分',
+      summary: '铜价和股市同步走强，说明全球制造业和赚钱预期都在回暖。',
+      triggered: reflationHit,
+      evidence: [fmtAssetEvidence(copper), fmtAssetEvidence(spy)].filter(Boolean)
+    }
+  ];
+
+  // If backend provided precomputed cross_signals, merge triggered status
+  if (Array.isArray(data.cross_signals) && data.cross_signals.length > 0) {
+    const backendById = Object.fromEntries(data.cross_signals.map((s) => [s.id, s]));
+    for (const rule of allRules) {
+      if (backendById[rule.id]) {
+        rule.triggered = true;
+        if (Array.isArray(backendById[rule.id].evidence)) {
+          rule.evidence = backendById[rule.id].evidence;
+        }
+      }
+    }
+  }
+
+  return {
+    triggered: allRules.filter((r) => r.triggered),
+    allRules
+  };
+}
+
+export function evaluateCrossSignals(data) {
+  return evaluateCrossSignalsFull(data).triggered;
+}
+
+function buildHeadline(score, hasHot, hasCheap, topHotResonance) {
+  if (topHotResonance) {
+    if (topHotResonance.id === 'stagflation') return '油价利率双冲，先防守别追高';
+    if (topHotResonance.id === 'energy_shock') return '能源涨太猛，小心通胀反复';
+    if (topHotResonance.id === 'liquidity_divergence') return '钱紧美股还高，防补跌';
+  }
   if (score < 35) {
     if (hasHot) return '钱紧又贵，先防守';
     return hasCheap ? '钱紧，便宜货慢慢买' : '钱紧，少动多看';
@@ -66,6 +235,8 @@ export function buildVerdict(data) {
   const assets = Array.isArray(data?.world_bubble) ? data.world_bubble : [];
   const hot = assets.filter((a) => Number(a.bubble_score) >= 75).map((a) => a.name);
   const cheap = assets.filter((a) => Number(a.bubble_score) <= 25).map((a) => a.name);
+  const triggered = evaluateCrossSignals(data);
+  const topHotResonance = triggered.find((s) => s.tone === 'hot') || null;
 
   let price = toned('都正常', 'ok');
   if (hot.length && cheap.length) price = toned('有贵有便宜', 'warm');
@@ -73,163 +244,12 @@ export function buildVerdict(data) {
   else if (cheap.length) price = toned(`${cheap.length}个便宜`, 'cold');
 
   return {
-    headline: buildHeadline(score, hot.length > 0, cheap.length > 0),
+    headline: buildHeadline(score, hot.length > 0, cheap.length > 0, topHotResonance),
     money: moneyTemp(score),
     price,
     hot,
     cheap
   };
-}
-
-function fmtAssetEvidence(asset) {
-  if (!asset) return '';
-  const score = Math.round(Number(asset.bubble_score ?? 0));
-  const dev = Number(asset.ma200_dev ?? 0);
-  const sign = dev >= 0 ? '+' : '';
-  return `${asset.name} ${score}分（较均线 ${sign}${dev.toFixed(1)}%）`;
-}
-
-export function evaluateCrossSignals(data) {
-  if (!data) return [];
-
-  if (Array.isArray(data.cross_signals) && data.cross_signals.length > 0) {
-    return data.cross_signals.map((sig) => ({
-      ...sig,
-      color: TONE_COLORS[sig.tone] || TONE_COLORS.warm
-    }));
-  }
-
-  const macroScore = Number(data?.macro_pulse?.score ?? 50);
-  const assets = Array.isArray(data?.world_bubble) ? data.world_bubble : [];
-  const bySymbol = Object.fromEntries(assets.map((a) => [a.symbol, a]));
-
-  const wti = bySymbol['CL=F'];
-  const brent = bySymbol['BZ=F'];
-  const ng = bySymbol['NG=F'];
-  const copper = bySymbol['HG=F'];
-  const gold = bySymbol['GLD'];
-  const bond = bySymbol['ZN=F'];
-  const spy = bySymbol['SPY'];
-  const qqq = bySymbol['QQQ'];
-
-  const scoreOf = (a) => (a && typeof a.bubble_score === 'number' ? a.bubble_score : null);
-  const devOf = (a) => (a && typeof a.ma200_dev === 'number' ? a.ma200_dev : null);
-
-  const signals = [];
-
-  // 1. 滞胀 / 二次通胀警报：原油冲高 + 美债期货偏弱（利率飙升）
-  const oilHot =
-    (scoreOf(wti) !== null && scoreOf(wti) >= 65) ||
-    (scoreOf(brent) !== null && scoreOf(brent) >= 65);
-  const bondWeak = scoreOf(bond) !== null && scoreOf(bond) <= 40;
-  if (oilHot && bondWeak) {
-    const oilRef = (scoreOf(brent) ?? -1) >= (scoreOf(wti) ?? -1) ? brent : wti;
-    signals.push({
-      id: 'stagflation',
-      tone: 'hot',
-      color: TONE_COLORS.hot,
-      tag: '滞胀警报',
-      title: '油价和利率一起往上冲',
-      summary: '能源变贵、借钱也变贵，股市和普通消费承压，别轻易追高。',
-      evidence: [fmtAssetEvidence(oilRef), fmtAssetEvidence(bond)].filter(Boolean)
-    });
-  }
-
-  // 2. 能源剧烈波动警报：原油/天然气过热或大幅偏离200日均线
-  const energyList = [wti, brent, ng].filter(Boolean);
-  const energyExtreme = energyList.filter(
-    (a) => (scoreOf(a) ?? 0) >= 75 || (devOf(a) ?? 0) >= 20
-  );
-  if (energyExtreme.length > 0) {
-    signals.push({
-      id: 'energy_shock',
-      tone: 'hot',
-      color: TONE_COLORS.hot,
-      tag: '能源异动',
-      title: '能源价格冲得太猛了',
-      summary: '原油或天然气远高于常年均价，可能推高物价并压缩降息空间。',
-      evidence: energyExtreme.map(fmtAssetEvidence)
-    });
-  }
-
-  // 3. 高危背离：钱在收紧，美股却还在高位
-  const usEquityHot =
-    (scoreOf(spy) !== null && scoreOf(spy) >= 70) ||
-    (scoreOf(qqq) !== null && scoreOf(qqq) >= 70);
-  if (macroScore < 45 && usEquityHot) {
-    const hotUs = [spy, qqq].filter((a) => (scoreOf(a) ?? 0) >= 70);
-    signals.push({
-      id: 'liquidity_divergence',
-      tone: 'hot',
-      color: TONE_COLORS.hot,
-      tag: '高危背离',
-      title: '钱在收紧，美股却还在高位',
-      summary: '市场上的钱没变多，但美股已经偏贵，小心随时补跌。',
-      evidence: [`宏观流动性 ${Math.round(macroScore)}分`, ...hotUs.map(fmtAssetEvidence)]
-    });
-  }
-
-  // 4. 避险模式开启：黄金或美债走强 + 铜或股市走弱
-  const safeHavenStrong =
-    (scoreOf(gold) !== null && scoreOf(gold) >= 60) ||
-    (scoreOf(bond) !== null && scoreOf(bond) >= 60);
-  const growthWeak =
-    (scoreOf(copper) !== null && scoreOf(copper) <= 40) ||
-    (scoreOf(spy) !== null && scoreOf(spy) <= 40 && scoreOf(qqq) !== null && scoreOf(qqq) <= 40);
-  if (safeHavenStrong && growthWeak) {
-    const strongRefs = [gold, bond].filter((a) => (scoreOf(a) ?? 0) >= 60);
-    const weakRefs = [copper, spy, qqq].filter((a) => scoreOf(a) !== null && scoreOf(a) <= 40);
-    signals.push({
-      id: 'risk_off',
-      tone: 'warm',
-      color: TONE_COLORS.warm,
-      tag: '避险升温',
-      title: '大资金正在躲进避险资产',
-      summary: '黄金或美债走强，而铜和股市偏弱，说明市场在担心经济降温。',
-      evidence: [...strongRefs.slice(0, 1), ...weakRefs.slice(0, 2)].map(fmtAssetEvidence)
-    });
-  }
-
-  // 5. 顺风窗口：钱松 + 核心资产便宜
-  const cheapCore = assets.filter(
-    (a) =>
-      ['美股', 'A股', '港股', '日股', '商品'].includes(a.category) &&
-      scoreOf(a) !== null &&
-      scoreOf(a) <= 30
-  );
-  if (macroScore >= 60 && cheapCore.length > 0) {
-    signals.push({
-      id: 'tailwind_resonance',
-      tone: 'cold',
-      color: TONE_COLORS.cold,
-      tag: '顺风窗口',
-      title: '钱松又有便宜货，可以慢慢买',
-      summary: '大环境水龙头开着，又有核心资产在低位，适合分批布局。',
-      evidence: [`宏观流动性 ${Math.round(macroScore)}分`, ...cheapCore.slice(0, 2).map(fmtAssetEvidence)]
-    });
-  }
-
-  // 6. 顺周期转暖：铜 + 标普同步走强且无滞胀
-  if (
-    !oilHot &&
-    macroScore >= 50 &&
-    scoreOf(copper) !== null &&
-    scoreOf(copper) >= 65 &&
-    scoreOf(spy) !== null &&
-    scoreOf(spy) >= 60
-  ) {
-    signals.push({
-      id: 'reflation',
-      tone: 'cool',
-      color: TONE_COLORS.cool,
-      tag: '经济转暖',
-      title: '实体和股市一起转暖',
-      summary: '铜价和股市同步走强，说明全球制造业和赚钱预期都在回暖。',
-      evidence: [fmtAssetEvidence(copper), fmtAssetEvidence(spy)]
-    });
-  }
-
-  return signals;
 }
 
 export function relativeTime(ts, fallback = '') {
