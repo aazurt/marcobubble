@@ -800,14 +800,16 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
 
     return macro_pulse, dgs10_latest
 
-def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, Any]]:
+def build_world_bubble(start_date: str, dgs10_latest: float, return_prices: bool = False):
     results: list[dict[str, Any]] = []
+    price_map: dict[str, pd.Series] = {}
 
     for asset in ASSETS:
         symbol = asset["symbol"]
         print(f"Fetching asset {symbol} ({asset['name']})...")
         ticker = yf.Ticker(symbol)
         close = fetch_yf_close(symbol, start_date)
+        price_map[symbol] = close
 
         price = round(float(close.iloc[-1]), 2)
         ma200 = close.rolling(window=200).mean()
@@ -876,6 +878,8 @@ def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, A
         )
 
     results.sort(key=lambda x: x["bubble_score"], reverse=True)
+    if return_prices:
+        return results, price_map
     return results
 
 
@@ -972,9 +976,116 @@ def build_plain_summary(
 
 
 
+def calc_cross_ratios(price_map: dict[str, pd.Series]) -> dict[str, Any]:
+    """Compute cross-asset regime ratios from existing price series (zero extra API calls)."""
+    ratios: dict[str, Any] = {}
+
+    # 1. Stock-Bond Rolling Correlation (SPY vs ZN=F, 63d & 126d)
+    spy = price_map.get("SPY")
+    zn = price_map.get("ZN=F")
+    if spy is not None and zn is not None and not spy.empty and not zn.empty:
+        df = pd.concat({"spy": spy, "zn": zn}, axis=1).dropna()
+        ret = df.pct_change().dropna()
+        if len(ret) >= 130:
+            corr_63 = ret["spy"].rolling(63).corr(ret["zn"]).dropna()
+            corr_126 = ret["spy"].rolling(126).corr(ret["zn"]).dropna()
+            c63 = round(float(corr_63.iloc[-1]), 3) if not corr_63.empty else 0.0
+            c126 = round(float(corr_126.iloc[-1]), 3) if not corr_126.empty else 0.0
+            sustained = 0
+            for val in reversed(corr_126.tail(40).tolist()):
+                if val > 0.30:
+                    sustained += 1
+                else:
+                    break
+            if c126 > 0.30 and sustained >= 20:
+                regime = "airbag_failed"
+            elif c126 < -0.20:
+                regime = "airbag_ok"
+            elif c126 <= 0.20:
+                regime = "airbag_blunt"
+            else:
+                regime = "watch"
+            ratios["stock_bond_corr"] = {
+                "corr_63d": c63,
+                "corr_126d": c126,
+                "sustained_days": sustained,
+                "regime": regime,
+            }
+
+    # 2. Brent - WTI Spread (BZ=F - CL=F)
+    brent = price_map.get("BZ=F")
+    wti = price_map.get("CL=F")
+    if brent is not None and wti is not None and not brent.empty and not wti.empty:
+        df = pd.concat({"brent": brent, "wti": wti}, axis=1).dropna()
+        if len(df) >= 25:
+            spread = df["brent"] - df["wti"]
+            latest_sp = round(float(spread.iloc[-1]), 2)
+            chg_20d = round(float(spread.iloc[-1] - spread.iloc[-21]), 2)
+            geo_shock = latest_sp > 7.0 or chg_20d > 3.0
+            ratios["brent_wti"] = {
+                "spread": latest_sp,
+                "change_20d": chg_20d,
+                "geo_shock": geo_shock,
+            }
+
+    # 3. Copper / Gold Ratio (HG=F / GLD, 5y rolling Z-score -> tanh)
+    hg = price_map.get("HG=F")
+    gld = price_map.get("GLD")
+    if hg is not None and gld is not None and not hg.empty and not gld.empty:
+        df = pd.concat({"hg": hg, "gld": gld}, axis=1).dropna()
+        if len(df) >= 120:
+            r = df["hg"] / df["gld"]
+            win = r.tail(1260)
+            std = float(win.std())
+            z = float((win.iloc[-1] - win.mean()) / std) if std > 1e-12 else 0.0
+            tanh_z = round(float(np.tanh(z)), 3)
+            regime = "expansion" if tanh_z > 0.30 else ("cooling" if tanh_z < -0.30 else "neutral")
+            ratios["copper_gold"] = {
+                "z_score": round(z, 2),
+                "tanh_z": tanh_z,
+                "regime": regime,
+            }
+
+    # 4. Gold / Silver Ratio (approx spot-scaled GLD * 10.75 / SI=F + 20d % change)
+    si = price_map.get("SI=F")
+    if gld is not None and si is not None and not gld.empty and not si.empty:
+        df = pd.concat({"gld": gld, "si": si}, axis=1).dropna()
+        if len(df) >= 25:
+            gs = (df["gld"] * 10.75) / df["si"]
+            latest_gs = round(float(gs.iloc[-1]), 1)
+            chg_20d_pct = round(float((gs.iloc[-1] / gs.iloc[-21] - 1.0) * 100.0), 1)
+            risk_off = latest_gs > 85.0 or chg_20d_pct > 12.0
+            ratios["gold_silver"] = {
+                "ratio": latest_gs,
+                "change_20d_pct": chg_20d_pct,
+                "risk_off": risk_off,
+                "speculative_hot": latest_gs < 55.0,
+            }
+
+    # 5. Gold / Oil Ratio (dual-condition: 3y Z > +2.0 AND WTI 3m drop > 15%)
+    if gld is not None and wti is not None and not gld.empty and not wti.empty:
+        df = pd.concat({"gld": gld, "wti": wti}, axis=1).dropna()
+        if len(df) >= 120:
+            go = (df["gld"] * 10.75) / df["wti"]
+            win = go.tail(756)
+            std = float(win.std())
+            z = float((win.iloc[-1] - win.mean()) / std) if std > 1e-12 else 0.0
+            wti_3m_pct = round(float((df["wti"].iloc[-1] / df["wti"].iloc[-63] - 1.0) * 100.0), 1)
+            deflation_shock = z > 2.0 and wti_3m_pct < -15.0
+            ratios["gold_oil"] = {
+                "ratio": round(float(go.iloc[-1]), 1),
+                "z_score_3y": round(z, 2),
+                "wti_3m_pct": wti_3m_pct,
+                "deflation_shock": deflation_shock,
+            }
+
+    return ratios
+
+
 def build_cross_signals(
     macro_pulse: dict[str, Any],
     world_bubble: list[dict[str, Any]],
+    cross_ratios: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Compute cross-asset resonance / divergence alerts in plain Chinese."""
     macro_score = float(macro_pulse.get("score", 50.0))
@@ -1080,6 +1191,27 @@ def build_cross_signals(
             "evidence": [fmt_ev("HG=F"), fmt_ev("SPY")],
         })
 
+    ratios = cross_ratios or {}
+    sb = ratios.get("stock_bond_corr") or {}
+    if sb.get("regime") == "airbag_failed":
+        signals.insert(0, {
+            "id": "airbag_failed",
+            "tone": "hot",
+            "tag": "安全气囊失效",
+            "title": "股票和国债同涨同跌，长债躲不了大跌",
+            "summary": "126日股债相关性持续高于 +0.30，传统长债对冲失效，防御垫宜优先短债/现金+少量黄金。",
+            "evidence": [
+                f"126日股债相关 {sb.get('corr_126d', 0):+.2f}",
+                f"已持续 {sb.get('sustained_days', 0)} 个交易日",
+            ],
+        })
+
+    bw = ratios.get("brent_wti") or {}
+    if bw.get("geo_shock"):
+        for sig in signals:
+            if sig["id"] == "energy_shock":
+                sig["evidence"].append(f"布伦特-WTI价差 ${bw.get('spread', 0):.1f}/桶（海上地缘溢价）")
+
     return signals
 
 
@@ -1167,10 +1299,11 @@ def main() -> None:
     ).strftime("%Y-%m-%d")
 
     macro_pulse, dgs10_latest = build_macro_pulse(fred, start_date)
-    world_bubble = build_world_bubble(start_date, dgs10_latest)
+    world_bubble, price_map = build_world_bubble(start_date, dgs10_latest, return_prices=True)
+    cross_ratios = calc_cross_ratios(price_map)
     regions = build_regions(world_bubble)
     summary = build_plain_summary(macro_pulse, world_bubble)
-    cross_signals = build_cross_signals(macro_pulse, world_bubble)
+    cross_signals = build_cross_signals(macro_pulse, world_bubble, cross_ratios)
     report_snapshots = fetch_report_snapshots(fred)
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -1182,6 +1315,7 @@ def main() -> None:
         "macro_pulse": macro_pulse,
         "world_bubble": world_bubble,
         "cross_signals": cross_signals,
+        "cross_ratios": cross_ratios,
         "report_snapshots": report_snapshots,
     }
 

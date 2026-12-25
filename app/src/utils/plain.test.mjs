@@ -44,3 +44,23 @@ test('buildVerdict surfaces active fuses and upgrades headline when fuse trips',
   assert.equal(verdict.fuses.length, 1);
   assert.match(verdict.headline, /熔断|警报|防守/);
 });
+
+import { evaluateCrossSignalsFull } from './plain.js';
+
+test('evaluateCrossSignalsFull triggers airbag_failed when stock_bond_corr regime is airbag_failed', () => {
+  const { triggered, allRules } = evaluateCrossSignalsFull({
+    macro_pulse: { score: 55 },
+    world_bubble: [],
+    cross_ratios: {
+      stock_bond_corr: {
+        corr_63d: 0.42,
+        corr_126d: 0.38,
+        sustained_days: 24,
+        regime: 'airbag_failed'
+      },
+      brent_wti: { spread: 8.5, change_20d: 3.6, geo_shock: true }
+    }
+  });
+  assert.ok(allRules.some((r) => r.id === 'airbag_failed'));
+  assert.ok(triggered.some((r) => r.id === 'airbag_failed'));
+});

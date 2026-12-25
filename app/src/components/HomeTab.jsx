@@ -265,7 +265,7 @@ export default function HomeTab({
           </span>
           <span className="resonance-radar-right">
             <span className="resonance-radar-status">
-              {crossSignals.length > 0 ? `触发 ${crossSignals.length} 项` : '6 项均正常'}
+              {crossSignals.length > 0 ? `触发 ${crossSignals.length} 项` : `${allRules.length} 项均正常`}
             </span>
             <span className="chevron">{radarExpanded ? '▲' : '▼'}</span>
           </span>

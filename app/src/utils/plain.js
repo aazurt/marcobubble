@@ -134,7 +134,35 @@ export function evaluateCrossSignalsFull(data) {
     scoreOf(spy) !== null &&
     scoreOf(spy) >= 60;
 
+  const ratios = data.cross_ratios || {};
+  const sb = ratios.stock_bond_corr || null;
+  const bw = ratios.brent_wti || null;
+  const cg = ratios.copper_gold || null;
+  const gs = ratios.gold_silver || null;
+  const go = ratios.gold_oil || null;
+  const airbagFailed = sb?.regime === 'airbag_failed';
+
   const allRules = [
+    {
+      id: 'airbag_failed',
+      tone: 'hot',
+      color: TONE_COLORS.hot,
+      tag: '安全气囊失效',
+      title: '股票和国债同涨同跌，长债躲不了大跌',
+      condition: '126日股债相关性 > +0.30 且持续 4 周',
+      summary: '通胀或供给冲击下股债不再跷跷板，防御垫建议倾向短债/现金加少量黄金。',
+      triggered: airbagFailed,
+      evidence: sb
+        ? [
+            `126日股债相关 ${Number(sb.corr_126d ?? 0).toFixed(2)}`,
+            sb.regime === 'airbag_ok'
+              ? '安全气囊有效'
+              : sb.regime === 'airbag_failed'
+                ? `已失效 ${sb.sustained_days || 20} 交易日`
+                : '对冲偏钝化'
+          ]
+        : ['等待股债相关性同步']
+    },
     {
       id: 'stagflation',
       tone: 'hot',
@@ -155,9 +183,14 @@ export function evaluateCrossSignalsFull(data) {
       condition: '原油或天然气≥75分，或高于均线20%+',
       summary: '原油或天然气远高于常年均价，可能推高物价并压缩降息空间。',
       triggered: energyExtreme.length > 0,
-      evidence: (energyExtreme.length > 0 ? energyExtreme : energyList.slice(0, 2)).map(
-        fmtAssetEvidence
-      )
+      evidence: [
+        ...(energyExtreme.length > 0 ? energyExtreme : energyList.slice(0, 2)).map(
+          fmtAssetEvidence
+        ),
+        ...(bw
+          ? [`布伦特-WTI价差 $${Number(bw.spread ?? 0).toFixed(1)}${bw.geo_shock ? '（地缘断供溢价）' : ''}`]
+          : [])
+      ]
     },
     {
       id: 'liquidity_divergence',
@@ -183,9 +216,13 @@ export function evaluateCrossSignalsFull(data) {
       summary: '黄金或美债走强，而铜和股市偏弱，说明市场在担心经济降温。',
       triggered: safeStrong.length > 0 && growthWeak,
       evidence: [
-        ...(safeStrong.length > 0 ? safeStrong.slice(0, 1) : [gold].filter(Boolean)),
-        ...(weakRefs.length > 0 ? weakRefs.slice(0, 2) : [copper].filter(Boolean))
-      ].map(fmtAssetEvidence)
+        ...[
+          ...(safeStrong.length > 0 ? safeStrong.slice(0, 1) : [gold].filter(Boolean)),
+          ...(weakRefs.length > 0 ? weakRefs.slice(0, 2) : [copper].filter(Boolean))
+        ].map(fmtAssetEvidence),
+        ...(gs ? [`金银比 ${Number(gs.ratio ?? 0).toFixed(1)}${gs.risk_off ? '（避险偏紧）' : ''}`] : []),
+        ...(go?.deflation_shock ? ['金油比+油价双确认通缩休克'] : [])
+      ]
     },
     {
       id: 'tailwind_resonance',
@@ -210,7 +247,10 @@ export function evaluateCrossSignalsFull(data) {
       condition: '无滞胀、钱≥50分、铜≥65分 且 标普≥60分',
       summary: '铜价和股市同步走强，说明全球制造业和赚钱预期都在回暖。',
       triggered: reflationHit,
-      evidence: [fmtAssetEvidence(copper), fmtAssetEvidence(spy)].filter(Boolean)
+      evidence: [
+        ...[fmtAssetEvidence(copper), fmtAssetEvidence(spy)].filter(Boolean),
+        ...(cg ? [`铜金比动量 ${Number(cg.tanh_z ?? 0) >= 0 ? '+' : ''}${Number(cg.tanh_z ?? 0).toFixed(2)}`] : [])
+      ]
     }
   ];
 
@@ -242,6 +282,7 @@ function buildHeadline(score, hasHot, hasCheap, topHotResonance, fuses = []) {
     return '宏观警报拉响，先防守降仓';
   }
   if (topHotResonance) {
+    if (topHotResonance.id === 'airbag_failed') return '股债同跌安全带失效，防波动';
     if (topHotResonance.id === 'stagflation') return '油价利率双冲，先防守别追高';
     if (topHotResonance.id === 'energy_shock') return '能源涨太猛，小心通胀反复';
     if (topHotResonance.id === 'liquidity_divergence') return '钱紧美股还高，防补跌';

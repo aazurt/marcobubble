@@ -165,5 +165,40 @@ class TestMacroPulseV4(unittest.TestCase):
         self.assertEqual(r_1day["active_fuses"], [])
 
 
+
+class TestCrossRatiosV4(unittest.TestCase):
+    def test_stock_bond_airbag_failed_when_corr_gt_030_for_4_weeks(self):
+        idx = pd.bdate_range("2025-01-02", periods=220)
+        # Construct positively correlated SPY & ZN=F returns across the last 160 days
+        rng = pd.Series(range(220), index=idx, dtype="float64")
+        import numpy as np
+        shocks = np.sin(np.linspace(0, 40, 220)) * 0.015
+        spy = pd.Series(100.0 * np.cumprod(1.0 + shocks), index=idx)
+        zn = pd.Series(110.0 * np.cumprod(1.0 + shocks * 0.8), index=idx)
+        ratios = fetch_data.calc_cross_ratios({"SPY": spy, "ZN=F": zn})
+        self.assertEqual(ratios["stock_bond_corr"]["regime"], "airbag_failed")
+        self.assertGreater(ratios["stock_bond_corr"]["corr_126d"], 0.30)
+
+    def test_brent_wti_geopolitical_shock_and_gold_oil_dual_condition(self):
+        idx = pd.bdate_range("2024-01-02", periods=400)
+        import numpy as np
+        wti = pd.Series(np.linspace(80.0, 80.0, 400), index=idx)
+        # Drop WTI > 20% over the last 63 days
+        wti.iloc[-63:] = np.linspace(80.0, 58.0, 63)
+        brent = wti.copy() + 3.0
+        brent.iloc[-1] = wti.iloc[-1] + 9.0  # $9 spread -> geo shock
+        gld = pd.Series(np.linspace(220.0, 360.0, 400), index=idx)
+        hg = pd.Series(np.linspace(4.0, 4.8, 400), index=idx)
+        si = pd.Series(np.linspace(28.0, 30.0, 400), index=idx)
+        ratios = fetch_data.calc_cross_ratios({
+            "CL=F": wti, "BZ=F": brent, "GLD": gld, "HG=F": hg, "SI=F": si
+        })
+        self.assertTrue(ratios["brent_wti"]["geo_shock"])
+        self.assertAlmostEqual(ratios["brent_wti"]["spread"], 9.0, places=1)
+        self.assertTrue(ratios["gold_oil"]["deflation_shock"])
+        self.assertIn("tanh_z", ratios["copper_gold"])
+        self.assertIn("ratio", ratios["gold_silver"])
+
+
 if __name__ == "__main__":
     unittest.main()
