@@ -140,6 +140,9 @@ export function evaluateCrossSignalsFull(data) {
   const cg = ratios.copper_gold || null;
   const gs = ratios.gold_silver || null;
   const go = ratios.gold_oil || null;
+  const crack = ratios.crack_321 || null;
+  const gscpi = ratios.gscpi || null;
+  const gpr = ratios.gpr || null;
   const airbagFailed = sb?.regime === 'airbag_failed';
 
   const allRules = [
@@ -189,7 +192,11 @@ export function evaluateCrossSignalsFull(data) {
         ),
         ...(bw
           ? [`布伦特-WTI价差 $${Number(bw.spread ?? 0).toFixed(1)}${bw.geo_shock ? '（地缘断供溢价）' : ''}`]
-          : [])
+          : []),
+        ...(crack
+          ? [`3-2-1裂解价差 $${Number(crack.spread ?? 0).toFixed(1)}${crack.inflation_alert ? '（成品油通胀警报）' : ''}`]
+          : []),
+        ...(gscpi?.supply_chain_alert ? [`全球供应链压力 +${Number(gscpi.value).toFixed(2)}σ`] : [])
       ]
     },
     {
@@ -221,7 +228,8 @@ export function evaluateCrossSignalsFull(data) {
           ...(weakRefs.length > 0 ? weakRefs.slice(0, 2) : [copper].filter(Boolean))
         ].map(fmtAssetEvidence),
         ...(gs ? [`金银比 ${Number(gs.ratio ?? 0).toFixed(1)}${gs.risk_off ? '（避险偏紧）' : ''}`] : []),
-        ...(go?.deflation_shock ? ['金油比+油价双确认通缩休克'] : [])
+        ...(go?.deflation_shock ? ['金油比+油价双确认通缩休克'] : []),
+        ...(gpr?.elevated ? [`地缘风险GPR ${Number(gpr.value).toFixed(0)}（高位预警）`] : [])
       ]
     },
     {

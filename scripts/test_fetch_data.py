@@ -248,5 +248,25 @@ Date,1Y,2Y,3Y,5Y,10Y,20Y
         self.assertLess(res_dec["score"], 50.0)
 
 
+
+class TestCrackGscpiGprV4(unittest.TestCase):
+    def test_calc_crack_spread_321_formula_and_thresholds(self):
+        idx = pd.bdate_range("2026-01-02", periods=10)
+        # RB=$2.80/gal, HO=$3.00/gal, CL=$70/bbl -> (2*2.8*42 + 3.0*42 - 3*70)/3 = (235.2+126-210)/3 = 50.4
+        rb = pd.Series([2.80] * 10, index=idx)
+        ho = pd.Series([3.00] * 10, index=idx)
+        cl = pd.Series([70.0] * 10, index=idx)
+        res = fetch_data.calc_crack_spread_321(rb, ho, cl)
+        self.assertAlmostEqual(res["spread"], 50.4, places=1)
+        self.assertTrue(res["inflation_alert"])
+        self.assertFalse(res["demand_weak"])
+
+    def test_summarize_gscpi_and_gpr_thresholds(self):
+        out = fetch_data.summarize_gscpi_and_gpr(gscpi_val=1.18, gpr_val=152.0, gprt_val=165.0, gpra_val=138.0)
+        self.assertTrue(out["gscpi"]["supply_chain_alert"])
+        self.assertTrue(out["gpr"]["elevated"])
+        self.assertEqual(out["gpr"]["dominant"], "threat")
+
+
 if __name__ == "__main__":
     unittest.main()

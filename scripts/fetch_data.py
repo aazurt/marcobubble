@@ -1086,6 +1086,109 @@ def build_plain_summary(
 
 
 
+NYFED_GSCPI_CSV_URL = "https://www.newyorkfed.org/medialibrary/research/interactives/gscpi/downloads/gscpi_data.csv"
+CALDARA_GPR_XLS_URL = "https://www.matteoiacoviello.com/gpr_files/data_gpr_daily_recent.xls"
+
+
+def calc_crack_spread_321(
+    rb_series: pd.Series,
+    ho_series: pd.Series,
+    cl_series: pd.Series,
+) -> dict[str, Any] | None:
+    """Compute 3-2-1 refining crack spread ($/bbl): (2 * RB * 42 + HO * 42 - 3 * CL) / 3."""
+    if rb_series is None or ho_series is None or cl_series is None:
+        return None
+    df = pd.concat({"rb": rb_series, "ho": ho_series, "cl": cl_series}, axis=1).dropna()
+    if df.empty:
+        return None
+    crack = (2.0 * df["rb"] * 42.0 + df["ho"] * 42.0 - 3.0 * df["cl"]) / 3.0
+    latest = round(float(crack.iloc[-1]), 2)
+    return {
+        "spread": latest,
+        "inflation_alert": latest > 35.0,
+        "demand_weak": latest < 10.0,
+    }
+
+
+def summarize_gscpi_and_gpr(
+    gscpi_val: float | None = None,
+    gpr_val: float | None = None,
+    gprt_val: float | None = None,
+    gpra_val: float | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if gscpi_val is not None:
+        v = round(float(gscpi_val), 2)
+        out["gscpi"] = {
+            "value": v,
+            "supply_chain_alert": v > 1.0,
+            "label": "供应链再通胀警报" if v > 1.0 else "全球供应链平稳",
+        }
+    if gpr_val is not None:
+        v = round(float(gpr_val), 1)
+        dominant = "balanced"
+        if gprt_val is not None and gpra_val is not None:
+            if gprt_val > gpra_val * 1.08:
+                dominant = "threat"
+            elif gpra_val > gprt_val * 1.08:
+                dominant = "action"
+        out["gpr"] = {
+            "value": v,
+            "gprt": round(float(gprt_val), 1) if gprt_val is not None else None,
+            "gpra": round(float(gpra_val), 1) if gpra_val is not None else None,
+            "elevated": v > 140.0,
+            "dominant": dominant,
+        }
+    return out
+
+
+def fetch_nyfed_gscpi(timeout: int = 12) -> float | None:
+    try:
+        req = urllib.request.Request(
+            NYFED_GSCPI_CSV_URL,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; MacroBubble/4.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+        df = pd.read_csv(io.StringIO(text))
+        val_col = next((c for c in df.columns if "gscpi" in c.lower()), None)
+        if not val_col:
+            return None
+        vals = pd.to_numeric(df[val_col], errors="coerce").dropna()
+        return round(float(vals.iloc[-1]), 2) if not vals.empty else None
+    except Exception as exc:
+        print(f"WARN: NY Fed GSCPI unavailable: {exc}")
+        return None
+
+
+def fetch_caldara_gpr(timeout: int = 12) -> tuple[float | None, float | None, float | None]:
+    try:
+        req = urllib.request.Request(
+            CALDARA_GPR_XLS_URL,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; MacroBubble/4.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        df = pd.read_excel(io.BytesIO(raw))
+        cols = {c.strip().upper(): c for c in df.columns}
+        gpr_c = cols.get("GPRD") or cols.get("GPR")
+        gprt_c = cols.get("GPRD_THREAT") or cols.get("GPRT")
+        gpra_c = cols.get("GPRD_ACT") or cols.get("GPRA")
+        if not gpr_c:
+            return None, None, None
+        sub = df.dropna(subset=[gpr_c])
+        if sub.empty:
+            return None, None, None
+        row = sub.iloc[-1]
+        v = float(row[gpr_c])
+        vt = float(row[gprt_c]) if gprt_c and pd.notna(row[gprt_c]) else None
+        va = float(row[gpra_c]) if gpra_c and pd.notna(row[gpra_c]) else None
+        return round(v, 1), (round(vt, 1) if vt is not None else None), (round(va, 1) if va is not None else None)
+    except Exception as exc:
+        print(f"WARN: Caldara GPR unavailable: {exc}")
+        return None, None, None
+
+
 def calc_cross_ratios(price_map: dict[str, pd.Series]) -> dict[str, Any]:
     """Compute cross-asset regime ratios from existing price series (zero extra API calls)."""
     ratios: dict[str, Any] = {}
@@ -1493,6 +1596,14 @@ def main() -> None:
     macro_pulse, dgs10_latest = build_macro_pulse(fred, start_date)
     world_bubble, price_map = build_world_bubble(start_date, dgs10_latest, return_prices=True)
     cross_ratios = calc_cross_ratios(price_map)
+    rb_close = fetch_yf_optional("RB=F", start_date)
+    ho_close = fetch_yf_optional("HO=F", start_date)
+    crack_321 = calc_crack_spread_321(rb_close, ho_close, price_map.get("CL=F"))
+    if crack_321:
+        cross_ratios["crack_321"] = crack_321
+    gscpi_val = fetch_nyfed_gscpi()
+    gpr_val, gprt_val, gpra_val = fetch_caldara_gpr()
+    cross_ratios.update(summarize_gscpi_and_gpr(gscpi_val, gpr_val, gprt_val, gpra_val))
     regions = build_regions(world_bubble)
     summary = build_plain_summary(macro_pulse, world_bubble)
     cross_signals = build_cross_signals(macro_pulse, world_bubble, cross_ratios)
