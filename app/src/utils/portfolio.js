@@ -166,3 +166,178 @@ export function evaluateCustomAlerts(worldBubble = []) {
 
   return hits;
 }
+
+const PORTFOLIO_PLAN_STORAGE_KEY = 'macrobubble_portfolio_plan_v1';
+
+export function loadPortfolioPlan() {
+  try {
+    const raw = localStorage.getItem(PORTFOLIO_PLAN_STORAGE_KEY);
+    if (!raw) return { targetAlloc: {}, monthlyContribution: 0, lastRebalanceDate: '' };
+    const parsed = JSON.parse(raw);
+    return {
+      targetAlloc: parsed?.targetAlloc && typeof parsed.targetAlloc === 'object' ? parsed.targetAlloc : {},
+      monthlyContribution: Math.max(0, Number(parsed?.monthlyContribution || 0)),
+      lastRebalanceDate: typeof parsed?.lastRebalanceDate === 'string' ? parsed.lastRebalanceDate : ''
+    };
+  } catch {
+    return { targetAlloc: {}, monthlyContribution: 0, lastRebalanceDate: '' };
+  }
+}
+
+export function savePortfolioPlan(plan) {
+  try {
+    localStorage.setItem(PORTFOLIO_PLAN_STORAGE_KEY, JSON.stringify(plan || {}));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function normalizeAlloc(alloc) {
+  const raw = PORTFOLIO_BUCKETS.map((b) => ({
+    id: b.id,
+    label: b.label,
+    val: Math.max(0, Number(alloc?.[b.id] || 0))
+  }));
+  const sum = raw.reduce((acc, x) => acc + x.val, 0);
+  if (sum <= 0) return {};
+  return Object.fromEntries(raw.map((x) => [x.id, (x.val / sum) * 100]));
+}
+
+export function evaluateRebalancePlan(currentAlloc, targetAlloc, options = {}) {
+  const curNorm = normalizeAlloc(currentAlloc);
+  const tgtNorm = normalizeAlloc(targetAlloc);
+  if (Object.keys(curNorm).length === 0 || Object.keys(tgtNorm).length === 0) {
+    return null;
+  }
+
+  const monthlyContribution = Math.max(0, Number(options.monthlyContribution || 0));
+  const now = options.now instanceof Date ? options.now : new Date();
+  let inCooldown = false;
+  let cooldownDaysLeft = 0;
+  if (options.lastRebalanceDate) {
+    const lastTs = Date.parse(options.lastRebalanceDate);
+    if (Number.isFinite(lastTs)) {
+      const daysSince = Math.floor((now.getTime() - lastTs) / 86400000);
+      if (daysSince >= 0 && daysSince < 90) {
+        inCooldown = true;
+        cooldownDaysLeft = 90 - daysSince;
+      }
+    }
+  }
+
+  const items = PORTFOLIO_BUCKETS.map((b) => {
+    const currentPct = Number((curNorm[b.id] || 0).toFixed(1));
+    const targetPct = Number((tgtNorm[b.id] || 0).toFixed(1));
+    const diffPct = Number((currentPct - targetPct).toFixed(1));
+    if (currentPct === 0 && targetPct === 0) return null;
+
+    let triggered = false;
+    let bandRule = '';
+    if (targetPct >= 20) {
+      triggered = Math.abs(diffPct) >= 5.0;
+      bandRule = '大类 ±5% 绝对阈值';
+    } else if (targetPct > 0) {
+      triggered = Math.abs(diffPct) / targetPct >= 0.25;
+      bandRule = '小类 ±25% 相对阈值';
+    } else if (currentPct >= 5.0) {
+      triggered = true;
+      bandRule = '非目标仓位超 5%';
+    }
+
+    const direction = diffPct > 0.5 ? 'overweight' : diffPct < -0.5 ? 'underweight' : 'balanced';
+    return {
+      id: b.id,
+      label: b.label.split('（')[0],
+      currentPct,
+      targetPct,
+      diffPct,
+      triggered,
+      direction,
+      bandRule
+    };
+  }).filter(Boolean);
+
+  const triggeredItems = items.filter((i) => i.triggered);
+  const needsRebalance = triggeredItems.length > 0;
+
+  // Cash-flow first: allocate monthlyContribution proportionally to underweight deficits
+  const underweight = items.filter((i) => i.diffPct < -0.5);
+  const totalDeficit = underweight.reduce((s, i) => s + Math.abs(i.diffPct), 0);
+  const cashflowPlan = [];
+  if (monthlyContribution > 0 && totalDeficit > 0) {
+    let remaining = monthlyContribution;
+    underweight.forEach((item, idx) => {
+      const share =
+        idx === underweight.length - 1
+          ? remaining
+          : Math.round((Math.abs(item.diffPct) / totalDeficit) * monthlyContribution);
+      remaining = Math.max(0, remaining - share);
+      if (share > 0) {
+        cashflowPlan.push({
+          id: item.id,
+          label: item.label,
+          amount: share,
+          gapPct: Number(Math.abs(item.diffPct).toFixed(1))
+        });
+      }
+    });
+  }
+
+  let headline = '各资产偏离度在 5/25 安全带内，无需折腾';
+  if (inCooldown) {
+    headline = `处于 90 天冷静期内（剩余 ${cooldownDaysLeft} 天），优先用新资金补仓即可`;
+  } else if (needsRebalance) {
+    const overNames = triggeredItems
+      .filter((i) => i.direction === 'overweight')
+      .map((i) => i.label);
+    const underNames = triggeredItems
+      .filter((i) => i.direction === 'underweight')
+      .map((i) => i.label);
+    if (monthlyContribution > 0 && underNames.length > 0) {
+      headline = `触发 5/25 偏离：新定投优先补买 ${underNames.join('、')}`;
+    } else if (overNames.length > 0) {
+      headline = `触发 5/25 偏离：${overNames.join('、')} 超配偏高，可按纪律抽肥补瘦`;
+    } else {
+      headline = `触发 5/25 偏离：${underNames.join('、')} 低配较多，可分批补齐`;
+    }
+  }
+
+  return {
+    needsRebalance,
+    inCooldown,
+    cooldownDaysLeft,
+    headline,
+    items,
+    triggeredItems,
+    cashflowPlan,
+    disclaimer: '以上按 5/25 公开纪律本地算账，仅供个人记录参考，不构成投资建议。'
+  };
+}
+
+export function evaluateDefenseCushion(stockBondCorr) {
+  if (!stockBondCorr) return null;
+  const corr = Number(stockBondCorr.corr_126d ?? 0);
+  const regime = stockBondCorr.regime || '';
+  if (regime === 'airbag_failed' || corr > 0.30) {
+    return {
+      mode: 'inflation_defense',
+      tone: 'hot',
+      headline: '股债同跌期：防御垫宜倾向短债/货基 + 5%~10% 黄金',
+      detail: `126日股债相关性 ${corr >= 0 ? '+' : ''}${corr.toFixed(2)}，长债对冲股市下跌的效果明显减弱，防御仓位宜缩短久期并保留少量黄金分散通胀冲击。`
+    };
+  }
+  if (regime === 'airbag_ok' || corr < -0.20) {
+    return {
+      mode: 'deflation_defense',
+      tone: 'cold',
+      headline: '股债跷跷板有效：中长债 + 现金可正常兜底',
+      detail: `126日股债相关性 ${corr.toFixed(2)}，传统股债负相关正常运作，国债防御垫仍能对冲股市回撤。`
+    };
+  }
+  return {
+    mode: 'balanced_defense',
+    tone: 'ok',
+    headline: '股债对冲偏钝化：防御垫以短债/货基为主更稳妥',
+    detail: `126日股债相关性 ${corr >= 0 ? '+' : ''}${corr.toFixed(2)}，处于中性过渡区，防御垫宜优先流动性好的短债或货币基金。`
+  };
+}

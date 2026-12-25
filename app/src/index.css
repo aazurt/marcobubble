@@ -1781,3 +1781,75 @@ button {
 .sahm-card {
   margin-top: 12px;
 }
+
+/* v4.0 5/25 Rebalance & Defense Cushion */
+.portfolio-dual-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mini-tag {
+  font-size: 10px;
+  color: #94a3b8;
+  margin-right: 2px;
+}
+.portfolio-plan-extras {
+  margin: 10px 0;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.portfolio-num-input.wide {
+  width: 84px;
+}
+.portfolio-date-input {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 8px;
+  color: #f8fafc;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.rebalance-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rebalance-head {
+  font-weight: 600;
+  color: #e2e8f0;
+}
+.rebalance-cashflow {
+  color: #7dd3fc;
+}
+.rebalance-disclaimer {
+  font-size: 11px;
+  color: #94a3b8;
+}
+.defense-cushion-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.defense-cushion-box.tone-hot {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fecaca;
+}
+.defense-cushion-box.tone-cold {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.32);
+  color: #a7f3d0;
+}

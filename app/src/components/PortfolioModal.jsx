@@ -3,12 +3,17 @@ import {
   PORTFOLIO_BUCKETS,
   loadCustomAlerts,
   loadPortfolio,
+  loadPortfolioPlan,
   saveCustomAlerts,
-  savePortfolio
+  savePortfolio,
+  savePortfolioPlan
 } from '../utils/portfolio';
 
 export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged }) {
   const [alloc, setAlloc] = useState({});
+  const [targetAlloc, setTargetAlloc] = useState({});
+  const [monthlyContribution, setMonthlyContribution] = useState('');
+  const [lastRebalanceDate, setLastRebalanceDate] = useState('');
   const [alerts, setAlerts] = useState([]);
   const [newSymbol, setNewSymbol] = useState('SPY');
   const [newType, setNewType] = useState('cheap');
@@ -17,6 +22,10 @@ export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged
   useEffect(() => {
     if (isOpen) {
       setAlloc(loadPortfolio());
+      const plan = loadPortfolioPlan();
+      setTargetAlloc(plan.targetAlloc || {});
+      setMonthlyContribution(plan.monthlyContribution ? String(plan.monthlyContribution) : '');
+      setLastRebalanceDate(plan.lastRebalanceDate || '');
       setAlerts(loadCustomAlerts());
       if (assets.length > 0) {
         setNewSymbol(assets[0].symbol);
@@ -36,8 +45,18 @@ export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged
     setAlloc((prev) => ({ ...prev, [id]: cleaned }));
   };
 
+  const handleTargetChange = (id, val) => {
+    const cleaned = val === '' ? '' : Math.max(0, Math.min(100, Number(val) || 0));
+    setTargetAlloc((prev) => ({ ...prev, [id]: cleaned }));
+  };
+
   const handleSaveAll = () => {
     savePortfolio(alloc);
+    savePortfolioPlan({
+      targetAlloc,
+      monthlyContribution: Math.max(0, Number(monthlyContribution) || 0),
+      lastRebalanceDate: lastRebalanceDate || ''
+    });
     saveCustomAlerts(alerts);
     if (onChanged) onChanged();
     onClose();
@@ -95,24 +114,64 @@ export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged
             {PORTFOLIO_BUCKETS.map((b) => (
               <div key={b.id} className="portfolio-input-row">
                 <span>{b.label}</span>
-                <div className="portfolio-num-wrap">
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    inputMode="numeric"
-                    className="portfolio-num-input"
-                    placeholder="0"
-                    value={alloc[b.id] ?? ''}
-                    onChange={(e) => handleAllocChange(b.id, e.target.value)}
-                  />
-                  <span>%</span>
+                <div className="portfolio-dual-inputs">
+                  <div className="portfolio-num-wrap">
+                    <span className="mini-tag">现</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      inputMode="numeric"
+                      className="portfolio-num-input"
+                      placeholder="0"
+                      value={alloc[b.id] ?? ''}
+                      onChange={(e) => handleAllocChange(b.id, e.target.value)}
+                    />
+                    <span>%</span>
+                  </div>
+                  <div className="portfolio-num-wrap">
+                    <span className="mini-tag">目标</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      inputMode="numeric"
+                      className="portfolio-num-input"
+                      placeholder="-"
+                      value={targetAlloc[b.id] ?? ''}
+                      onChange={(e) => handleTargetChange(b.id, e.target.value)}
+                    />
+                    <span>%</span>
+                  </div>
                 </div>
               </div>
             ))}
           </div>
+          <div className="portfolio-plan-extras">
+            <div className="portfolio-input-row">
+              <span>每月新增定投（现金流优先补仓）</span>
+              <input
+                type="number"
+                min="0"
+                inputMode="numeric"
+                className="portfolio-num-input wide"
+                placeholder="如 5000"
+                value={monthlyContribution}
+                onChange={(e) => setMonthlyContribution(e.target.value)}
+              />
+            </div>
+            <div className="portfolio-input-row">
+              <span>上次再平衡日期（90天冷静期）</span>
+              <input
+                type="date"
+                className="portfolio-date-input"
+                value={lastRebalanceDate}
+                onChange={(e) => setLastRebalanceDate(e.target.value)}
+              />
+            </div>
+          </div>
           <button type="button" className="primary-action-btn" onClick={handleSaveAll}>
-            保存仓位并体检
+            保存仓位与 5/25 计划
           </button>
         </section>
 

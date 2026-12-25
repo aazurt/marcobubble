@@ -5,8 +5,11 @@ import { assetTemp, buildVerdict, evaluateCrossSignalsFull } from '../utils/plai
 import { getMacroReportBoard } from '../utils/macroCalendar';
 import {
   evaluateCustomAlerts,
+  evaluateDefenseCushion,
   evaluatePortfolioHealth,
-  loadPortfolio
+  evaluateRebalancePlan,
+  loadPortfolio,
+  loadPortfolioPlan
 } from '../utils/portfolio';
 
 export default function HomeTab({
@@ -36,7 +39,13 @@ export default function HomeTab({
   const regions = data.regions || [];
 
   const alloc = portfolioTick >= 0 ? loadPortfolio() : {};
+  const portfolioPlan = portfolioTick >= 0 ? loadPortfolioPlan() : {};
   const portfolioHealth = evaluatePortfolioHealth(alloc, assets, data?.macro_pulse?.score);
+  const rebalancePlan = evaluateRebalancePlan(alloc, portfolioPlan.targetAlloc, {
+    monthlyContribution: portfolioPlan.monthlyContribution,
+    lastRebalanceDate: portfolioPlan.lastRebalanceDate
+  });
+  const defenseCushion = evaluateDefenseCushion(data?.cross_ratios?.stock_bond_corr);
   const customHits = evaluateCustomAlerts(assets);
 
   return (
@@ -366,6 +375,26 @@ export default function HomeTab({
                 </span>
               ))}
             </div>
+            {rebalancePlan && (
+              <div className="rebalance-box">
+                <div className="rebalance-head">{rebalancePlan.headline}</div>
+                {rebalancePlan.cashflowPlan.length > 0 && (
+                  <div className="rebalance-cashflow">
+                    本月新资金建议优先补：
+                    {rebalancePlan.cashflowPlan
+                      .map((c) => `${c.label} ${c.amount}（缺口 ${c.gapPct}%）`)
+                      .join(' · ')}
+                  </div>
+                )}
+                <div className="rebalance-disclaimer">{rebalancePlan.disclaimer}</div>
+              </div>
+            )}
+            {defenseCushion && (
+              <div className={`defense-cushion-box tone-${defenseCushion.tone}`}>
+                <strong>防御垫质地：</strong>
+                {defenseCushion.headline}
+              </div>
+            )}
           </>
         ) : (
           <div className="portfolio-empty">
