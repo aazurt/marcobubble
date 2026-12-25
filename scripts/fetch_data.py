@@ -367,6 +367,96 @@ def fetch_ofr_fsi_credit(timeout: int = 12) -> float | None:
         return None
 
 
+MOF_JGB_CSV_URL = "https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/jgbcme.csv"
+BIS_CHINA_CREDIT_URL = "https://stats.bis.org/api/v2/data/dataflow/BIS/WS_TC/2.0/Q.CN.P.A.M.770.A"
+
+
+def parse_mof_jgb_csv(csv_text: str) -> pd.DataFrame:
+    """Parse Japan MOF daily JGB yield CSV, skipping title lines and extracting 2Y & 10Y yields."""
+    lines = [ln for ln in csv_text.splitlines() if ln.strip()]
+    header_idx = next((i for i, ln in enumerate(lines) if ln.lower().startswith("date,")), None)
+    if header_idx is None:
+        return pd.DataFrame()
+    df = pd.read_csv(io.StringIO("\n".join(lines[header_idx:])))
+    df.columns = [c.strip() for c in df.columns]
+    if "Date" not in df.columns:
+        return pd.DataFrame()
+    df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+    df = df.dropna(subset=["Date"]).set_index("Date").sort_index()
+    out = pd.DataFrame(index=df.index)
+    for col in ("2Y", "10Y"):
+        if col in df.columns:
+            out[col] = pd.to_numeric(df[col], errors="coerce")
+    return out.dropna(how="all")
+
+
+def fetch_mof_jgb_yields(timeout: int = 12) -> pd.DataFrame:
+    try:
+        req = urllib.request.Request(
+            MOF_JGB_CSV_URL,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; MacroBubble/4.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+        return parse_mof_jgb_csv(text)
+    except Exception as exc:
+        print(f"WARN: Japan MOF JGB CSV unavailable: {exc}")
+        return pd.DataFrame()
+
+
+def fetch_bis_china_credit_gdp(fred: Fred | None = None, start_date: str = "2018-01-01", timeout: int = 12) -> pd.Series:
+    """Fetch China private non-financial credit-to-GDP (%) from BIS SDMX v2 with FRED QCNPAM770A fallback."""
+    try:
+        req = urllib.request.Request(
+            BIS_CHINA_CREDIT_URL,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; MacroBubble/4.0)",
+                "Accept": "application/vnd.sdmx.data+csv;version=2.0.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        df = pd.read_csv(io.StringIO(raw))
+        time_col = next((c for c in df.columns if c.upper() == "TIME_PERIOD"), None)
+        val_col = next((c for c in df.columns if c.upper() == "OBS_VALUE"), None)
+        if time_col and val_col:
+            sub = df[[time_col, val_col]].dropna().copy()
+            sub["dt"] = pd.PeriodIndex(sub[time_col].astype(str), freq="Q").to_timestamp(how="end")
+            sub["val"] = pd.to_numeric(sub[val_col], errors="coerce")
+            sub = sub.dropna(subset=["val"]).sort_values("dt")
+            if not sub.empty:
+                return pd.Series(sub["val"].values, index=sub["dt"], dtype="float64")
+    except Exception as exc:
+        print(f"WARN: BIS SDMX China credit unavailable, trying FRED fallback: {exc}")
+    if fred is not None:
+        return fetch_fred_optional(fred, "QCNPAM770A", start_date)
+    return pd.Series(dtype="float64")
+
+
+def calc_china_credit_impulse(credit_gdp_series: pd.Series) -> dict[str, Any]:
+    """Second-order quarterly change in China Credit-to-GDP (%): positive = accelerating, negative = decelerating."""
+    s = credit_gdp_series.dropna().sort_index() if credit_gdp_series is not None else pd.Series(dtype="float64")
+    if len(s) < 3:
+        return {"impulse": 0.0, "latest_ratio": None, "direction": "neutral", "score": 50.0}
+    d1 = s.diff().dropna()
+    d2 = d1.diff().dropna()
+    impulse = round(float(d2.iloc[-1]), 2)
+    latest_ratio = round(float(s.iloc[-1]), 1)
+    if impulse > 0.3:
+        direction = "accelerating"
+    elif impulse < -0.3:
+        direction = "decelerating"
+    else:
+        direction = "neutral"
+    score = round(float(np.clip(50.0 + impulse * 12.0, 10.0, 90.0)), 1)
+    return {
+        "impulse": impulse,
+        "latest_ratio": latest_ratio,
+        "direction": direction,
+        "score": score,
+    }
+
+
 def filter_month_end_spikes(series: pd.Series) -> pd.Series:
     """Drop observations within +/- 1 business day of calendar month-end to remove repo window-dressing spikes."""
     if series is None or series.empty:
@@ -542,6 +632,10 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
     nfci_fallback = fetch_fred_optional(fred, "NFCI", start_date)
     dfii10 = fetch_fred_series(fred, "DFII10", start_date)
     dgs10 = fetch_fred_series(fred, "DGS10", start_date)
+    dgs2 = fetch_fred_optional(fred, "DGS2", start_date)
+    jgb_df = fetch_mof_jgb_yields()
+    cn_credit = fetch_bis_china_credit_gdp(fred=fred, start_date=start_date)
+    cn_impulse = calc_china_credit_impulse(cn_credit)
     dtwexbgs = fetch_fred_optional(fred, "DTWEXBGS", start_date)
     sofr = fetch_fred_optional(fred, "SOFR", start_date)
     iorb = fetch_fred_optional(fred, "IORB", start_date)
@@ -586,17 +680,30 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
     srf_clean = filter_month_end_spikes(srf)
     srf_billion = round(float(srf_clean.iloc[-1]), 1) if not srf_clean.empty else 0.0
 
-    # 3. G3 carry & FX stability (Pillar A: 10% — USD/JPY 20d stability proxy in Phase 1)
+    # 3. G3 carry & China credit impulse (Pillar A: 10%)
     usdjpy_clean = usdjpy.dropna()
     usdjpy_5d_pct: float | None = None
+    us_jp_2y_spread: float | None = None
+    us_jp_10y_spread: float | None = None
+    if not jgb_df.empty:
+        if "2Y" in jgb_df.columns and not dgs2.dropna().empty:
+            sp2 = pd.concat({"us": dgs2, "jp": jgb_df["2Y"]}, axis=1).sort_index().ffill().dropna()
+            if not sp2.empty:
+                us_jp_2y_spread = round(float(sp2["us"].iloc[-1] - sp2["jp"].iloc[-1]), 2)
+        if "10Y" in jgb_df.columns and not dgs10.dropna().empty:
+            sp10 = pd.concat({"us": dgs10, "jp": jgb_df["10Y"]}, axis=1).sort_index().ffill().dropna()
+            if not sp10.empty:
+                us_jp_10y_spread = round(float(sp10["us"].iloc[-1] - sp10["jp"].iloc[-1]), 2)
+
     if len(usdjpy_clean) >= 25:
         usdjpy_5d_pct = round(float((usdjpy_clean.iloc[-1] / usdjpy_clean.iloc[-6] - 1.0) * 100.0), 2)
         jpy_vol20 = (usdjpy_clean.pct_change().rolling(20).std() * np.sqrt(252) * 100.0).dropna()
-        g3_score = calc_percentile(jpy_vol20, reverse=True, years=5) if not jpy_vol20.empty else 50.0
+        fx_score = calc_percentile(jpy_vol20, reverse=True, years=5) if not jpy_vol20.empty else 50.0
         usdjpy_latest = round(float(usdjpy_clean.iloc[-1]), 2)
     else:
-        g3_score = 50.0
+        fx_score = 50.0
         usdjpy_latest = 0.0
+    g3_score = round(fx_score * 0.65 + cn_impulse["score"] * 0.35, 1)
 
     # 4. NFCI Core: 0.5 * NFCICREDIT + 0.5 * NFCILEVERAGE (Pillar B: 20%)
     if not nfci_credit.empty and not nfci_leverage.empty:
@@ -702,6 +809,9 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
             "move": move_latest,
             "sofr_iorb_bps": sofr_iorb_latest,
             "usdjpy_5d_pct": usdjpy_5d_pct,
+            "us_jp_2y_spread": us_jp_2y_spread,
+            "us_jp_10y_spread": us_jp_10y_spread,
+            "china_credit_impulse": cn_impulse,
         },
         "indicators": [
             {
@@ -737,7 +847,7 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
                 "weight": 0.10,
                 "value": usdjpy_latest,
                 "unit": "",
-                "subtitle": f"5日变动 {usdjpy_5d_pct:+.1f}%" if usdjpy_5d_pct is not None else "汇率波动越稳越友好",
+                "subtitle": " · ".join(x for x in [f"美日10Y利差 {us_jp_10y_spread:.2f}%" if us_jp_10y_spread is not None else "", f"中国信贷脉冲 {cn_impulse['impulse']:+.1f}" if cn_impulse.get("latest_ratio") is not None else "", f"5日 {usdjpy_5d_pct:+.1f}%" if usdjpy_5d_pct is not None else ""] if x) or "汇率与非美流动性越稳越友好",
                 "score": g3_score,
                 "plain_desc": "监测全球借便宜日元加杠杆的资金是否平稳，防范日元急涨引发跨市场平仓踩踏。",
                 "how_to_read": "汇率波动平稳说明套息盘稳定；若 5 日急跌超 4% 且 VIX 飙升，将触发套息踩踏熔断。",

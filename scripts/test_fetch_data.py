@@ -217,5 +217,36 @@ class TestEiaSnapshotsV4(unittest.TestCase):
         self.assertEqual(snap["source"], "美国能源信息署 EIA")
 
 
+
+class TestG3DarkValvesV4(unittest.TestCase):
+    def test_parse_mof_jgb_csv_extracts_2y_and_10y(self):
+        sample_csv = """Interest Rate (Current Month)
+Date,1Y,2Y,3Y,5Y,10Y,20Y
+2026/12/18,0.85,1.02,1.15,1.35,1.82,2.45
+2026/12/21,0.88,1.05,1.18,1.38,1.85,2.48
+"""
+        df = fetch_data.parse_mof_jgb_csv(sample_csv)
+        self.assertIn("2Y", df.columns)
+        self.assertIn("10Y", df.columns)
+        self.assertAlmostEqual(float(df["2Y"].iloc[-1]), 1.05, places=2)
+        self.assertAlmostEqual(float(df["10Y"].iloc[-1]), 1.85, places=2)
+
+    def test_calc_china_credit_impulse_accelerating_vs_decelerating(self):
+        idx = pd.date_range("2024-03-31", periods=6, freq="QE")
+        # Accelerating second-order diff: deltas = [1, 1, 1, 2, 4] -> accel = +2
+        s_acc = pd.Series([200.0, 201.0, 202.0, 203.0, 205.0, 209.0], index=idx)
+        res_acc = fetch_data.calc_china_credit_impulse(s_acc)
+        self.assertEqual(res_acc["direction"], "accelerating")
+        self.assertGreater(res_acc["impulse"], 0.0)
+        self.assertGreater(res_acc["score"], 50.0)
+
+        # Decelerating second-order diff: deltas = [4, 4, 4, 2, 0] -> accel = -2
+        s_dec = pd.Series([200.0, 204.0, 208.0, 212.0, 214.0, 214.0], index=idx)
+        res_dec = fetch_data.calc_china_credit_impulse(s_dec)
+        self.assertEqual(res_dec["direction"], "decelerating")
+        self.assertLess(res_dec["impulse"], 0.0)
+        self.assertLess(res_dec["score"], 50.0)
+
+
 if __name__ == "__main__":
     unittest.main()
