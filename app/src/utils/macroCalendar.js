@@ -318,6 +318,40 @@ function generateMonthlyChinaUsReports(nowDate) {
       watch: '给出全球原油需求预测与产油国产量变化，直接牵动 WTI 与布伦特原油期货走势。',
       matchKeywords: ['opec', 'crude', 'oil demand', '原油报告', '欧佩克']
     });
+
+    // --- Asia-Pacific Tech & Trade Leading Reports ---
+    const krExpDay = nextBusinessDay(y, m, 1);
+    events.push({
+      date: `${y}-${pad2(m)}-${pad2(krExpDay)}`,
+      time: '08:00',
+      title: '韩国月度出口数据（全球贸易金丝雀）',
+      region: '亚太',
+      category: '景气/行业',
+      watch: '全球芯片与外贸最早的月度风向标，韩国半导体出口走强通常领先全球科技股盈利。',
+      matchKeywords: ['korea exports', 'south korea', 'bok', '韩国出口', '半导体出口']
+    });
+
+    const siaDay = nextBusinessDay(y, m, 5);
+    events.push({
+      date: `${y}-${pad2(m)}-${pad2(siaDay)}`,
+      time: '22:00',
+      title: 'SIA 全球月度半导体销售额报告',
+      region: '全球',
+      category: '景气/行业',
+      watch: '验证全球 AI 算力与芯片周期是否延续扩张，直接影响纳指与亚太科技链。',
+      matchKeywords: ['semiconductor sales', 'sia', 'chip sales', '半导体销售', '芯片周期']
+    });
+
+    const twMoeaDay = nextBusinessDay(y, m, 20);
+    events.push({
+      date: `${y}-${pad2(m)}-${pad2(twMoeaDay)}`,
+      time: '16:00',
+      title: '台湾经济部 (MOEA) 月度外销订单',
+      region: '亚太',
+      category: '景气/行业',
+      watch: '全球 AI 服务器与消费电子供应链最硬的订单晴雨表，超预期利好科技股与铜。',
+      matchKeywords: ['taiwan export orders', 'moea', '外销订单', '台湾出口']
+    });
   }
 
   return events;

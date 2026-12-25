@@ -169,6 +169,30 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         48,
         2,
     ),
+    (
+        "oaktree_memo",
+        "Oaktree Memo",
+        "https://rss.art19.com/the-memo-by-howard-marks",
+        4,
+        336,
+        1,
+    ),
+    (
+        "jpm_making_sense",
+        "J.P. Morgan",
+        "https://feed.podbean.com/marketmatters/feed.xml",
+        5,
+        168,
+        2,
+    ),
+    (
+        "vanguard_perspectives",
+        "Vanguard",
+        "https://rss.vanguard.com/video/perspective.xml",
+        5,
+        168,
+        1,
+    ),
     # --- Tier 1: Global Authoritative Financial Media (WSJ / Bloomberg / FT / Reuters) ---
     (
         "wsj_markets",

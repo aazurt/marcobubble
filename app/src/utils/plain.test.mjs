@@ -64,3 +64,12 @@ test('evaluateCrossSignalsFull triggers airbag_failed when stock_bond_corr regim
   assert.ok(allRules.some((r) => r.id === 'airbag_failed'));
   assert.ok(triggered.some((r) => r.id === 'airbag_failed'));
 });
+
+import { getMacroReportBoard } from './macroCalendar.js';
+
+test('getMacroReportBoard includes Asia-Pacific tech/trade leading reports', () => {
+  const board = getMacroReportBoard(null, null, new Date('2027-01-01T00:00:00Z'));
+  const titles = [...board.upcoming, ...board.recent].map((e) => e.title);
+  assert.ok(titles.some((t) => t.includes('韩国月度出口')), 'missing Korea exports');
+  assert.ok(titles.some((t) => t.includes('SIA 全球月度半导体')), 'missing SIA chip sales');
+});

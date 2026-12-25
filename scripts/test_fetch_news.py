@@ -1259,7 +1259,7 @@ class TestGroqStageRoutingV4(unittest.TestCase):
 
     def test_v4_official_and_maritime_feeds_registered(self):
         feed_names = {f[0] for f in fn.RSS_FEEDS}
-        for required in ("bis_fsi_publs", "bis_cbspeeches", "nyfed_lse", "stlouisfed_blog", "maritime_exec", "splash247"):
+        for required in ("bis_fsi_publs", "bis_cbspeeches", "nyfed_lse", "stlouisfed_blog", "maritime_exec", "splash247", "oaktree_memo", "jpm_making_sense", "vanguard_perspectives"):
             self.assertIn(required, feed_names)
 
 
