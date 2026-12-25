@@ -204,3 +204,25 @@ test('getMacroReportBoard uses archived report_digests and merges official facts
   assert.equal(pce.digest.facts.length, 1, 'should backfill official facts when AI facts empty');
   assert.equal(pce.digest.facts[0].value, '2.60%');
 });
+
+test('getMacroReportBoard attaches targeted snapshots to Taiwan MOEA and APAC/China reports', () => {
+  const now = new Date('2026-12-25T12:00:00Z');
+  const snapshots = {
+    tw_moea: {
+      headline: 'Taiwan export orders rise 14.3% y/y to $58.4 billion in November',
+      takeaway: '全球 AI 服务器与消费电子供应链最硬的订单晴雨表，超预期利好科技股与铜。',
+      detail: 'Taiwan export orders rise 14.3% y/y to $58.4 billion in November（Reuters，2026-12-21）',
+      facts: [
+        { label: '变化幅度', value: '14.3%' },
+        { label: '规模', value: '$58.4B' }
+      ],
+      source: 'Reuters'
+    }
+  };
+  const board = getMacroReportBoard(null, snapshots, now);
+  const moea = board.recent.find((r) => r.title.includes('台湾经济部'));
+  assert.ok(moea && moea.digest, 'MOEA should resolve targeted snapshot even with no newsData');
+  assert.equal(moea.digest.type, 'official');
+  assert.ok(moea.digest.facts.length >= 1, 'MOEA must display extracted core facts');
+  assert.ok(moea.digest.takeaway.includes('AI 服务器'), 'MOEA must display core takeaway');
+});

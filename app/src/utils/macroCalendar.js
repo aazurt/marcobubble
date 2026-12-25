@@ -263,6 +263,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '中国进出口贸易数据（海关总署）',
       region: '中国',
       category: '景气/行业',
+      snapshotKey: 'cn_trade',
       watch: '看外贸出口韧性与大宗商品进口量，直接影响 A股/港股出口链与铜/原油需求预期。',
       matchKeywords: ['china exports', 'china trade', 'customs', '中国出口', '进出口', '贸易顺差']
     });
@@ -286,6 +287,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '中国社融与新增信贷报告（央行）',
       region: '中国',
       category: '增长/信贷',
+      snapshotKey: 'cn_credit',
       watch: '衡量国内实体借钱意愿与放水力度的核心指标，社融超预期通常提振 A股与港股。',
       matchKeywords: ['social financing', 'china loans', 'pboc', '社融', '新增贷款', '信贷']
     });
@@ -297,6 +299,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '中国经济三驾马车（工业/消费/投资）',
       region: '中国',
       category: '增长/信贷',
+      snapshotKey: 'cn_macro',
       watch: '国家统计局月度国民经济运行报告，综合反映工厂开工、社会消费与基建地产温度。',
       matchKeywords: ['industrial output', 'retail sales', 'china gdp', '工业增加值', '社零', '固定资产投资']
     });
@@ -320,6 +323,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '中国官方制造业 & 服务业 PMI',
       region: '中国',
       category: '景气/行业',
+      snapshotKey: 'cn_pmi',
       watch: '国内最早出炉的月度经济体检表：站上 50 荣枯线说明工厂订单回暖，利好 A股/港股与铜。',
       matchKeywords: ['china pmi', 'nbs pmi', 'manufacturing pmi', '中国pmi', '制造业pmi', '官方pmi']
     });
@@ -332,6 +336,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: 'OPEC 月度原油市场报告 (MOMR)',
       region: '全球',
       category: '景气/行业',
+      snapshotKey: 'opec_momr',
       watch: '给出全球原油需求预测与产油国产量变化，直接牵动 WTI 与布伦特原油期货走势。',
       matchKeywords: ['opec', 'crude', 'oil demand', '原油报告', '欧佩克']
     });
@@ -344,6 +349,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '韩国月度出口数据（全球贸易金丝雀）',
       region: '亚太',
       category: '景气/行业',
+      snapshotKey: 'kr_exports',
       watch: '全球芯片与外贸最早的月度风向标，韩国半导体出口走强通常领先全球科技股盈利。',
       matchKeywords: ['korea exports', 'south korea', 'bok', '韩国出口', '半导体出口']
     });
@@ -355,6 +361,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: 'SIA 全球月度半导体销售额报告',
       region: '全球',
       category: '景气/行业',
+      snapshotKey: 'sia_chips',
       watch: '验证全球 AI 算力与芯片周期是否延续扩张，直接影响纳指与亚太科技链。',
       matchKeywords: ['semiconductor sales', 'sia', 'chip sales', '半导体销售', '芯片周期']
     });
@@ -366,6 +373,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '台湾经济部 (MOEA) 月度外销订单',
       region: '亚太',
       category: '景气/行业',
+      snapshotKey: 'tw_moea',
       watch: '全球 AI 服务器与消费电子供应链最硬的订单晴雨表，超预期利好科技股与铜。',
       matchKeywords: ['taiwan export orders', 'moea', '外销订单', '台湾出口']
     });

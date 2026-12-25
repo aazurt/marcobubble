@@ -315,6 +315,7 @@ class TestReportSnapshotsV402(unittest.TestCase):
         with (
             unittest.mock.patch.object(fetch_data, "fetch_fred_series", side_effect=fake_fetch),
             unittest.mock.patch.object(fetch_data, "fetch_eia_inventory_snapshots", return_value={}),
+            unittest.mock.patch.object(fetch_data, "fetch_targeted_report_snapshots", return_value={}),
         ):
             snaps = fetch_data.fetch_report_snapshots(object())
 
@@ -322,6 +323,53 @@ class TestReportSnapshotsV402(unittest.TestCase):
             self.assertIn(key, snaps, f"missing official snapshot for {key}")
             self.assertTrue(snaps[key].get("takeaway"), f"{key} missing takeaway")
             self.assertTrue(snaps[key].get("facts"), f"{key} missing facts")
+
+
+class TestTargetedReportSnapshotsV403(unittest.TestCase):
+    def test_extract_report_facts_from_title_parses_pct_dollar_and_pmi(self):
+        f1 = fetch_data.extract_report_facts_from_title(
+            "Taiwan export orders rise 14.3% y/y to $58.4 billion in November - Reuters"
+        )
+        vals1 = [x["value"] for x in f1]
+        self.assertTrue(any("14.3%" in v for v in vals1), f"missing pct in {f1}")
+        self.assertTrue(any("58.4" in v for v in vals1), f"missing dollar amount in {f1}")
+
+        f2 = fetch_data.extract_report_facts_from_title(
+            "China official manufacturing PMI rises to 50.3 in November - Bloomberg"
+        )
+        vals2 = [x["value"] for x in f2]
+        self.assertTrue(any("50.3" in v for v in vals2), f"missing PMI value in {f2}")
+
+    def test_build_targeted_report_snapshot_picks_authoritative_recent_entry(self):
+        now_ts = 1_766_670_000
+        spec = {
+            "key": "tw_moea",
+            "label": "台湾经济部外销订单",
+            "takeaway": "全球 AI 服务器与消费电子供应链最硬的订单晴雨表，超预期利好科技股与铜。",
+            "keywords": ("taiwan", "export orders"),
+        }
+        entries = [
+            {
+                "title": "Taiwan export orders jump 14.3% y/y to $58.4 billion in Nov - Reuters",
+                "source": "Reuters",
+                "ts": now_ts - 3 * 86400,
+                "date": "2026-12-21",
+                "url": "https://example.com/moea",
+            },
+            {
+                "title": "Old Taiwan export orders story from last year - Unknown Blog",
+                "source": "Unknown Blog",
+                "ts": now_ts - 90 * 86400,
+                "date": "2026-09-20",
+                "url": "https://example.com/old",
+            },
+        ]
+        snap = fetch_data.build_targeted_report_snapshot(spec, entries, now_ts=now_ts)
+        self.assertIsNotNone(snap)
+        self.assertIn("14.3%", snap["headline"])
+        self.assertEqual(snap["takeaway"], spec["takeaway"])
+        self.assertTrue(len(snap["facts"]) >= 1)
+        self.assertIn("Reuters", snap["source"])
 
 if __name__ == "__main__":
     unittest.main()

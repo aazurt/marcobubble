@@ -10,8 +10,13 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import sys
+import time
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1535,6 +1540,225 @@ def fetch_eia_inventory_snapshots(api_key: str | None = None, timeout: int = 12)
     return out
 
 
+
+AUTHORITATIVE_WIRE_SOURCES = (
+    "reuters", "bloomberg", "wall street journal", "wsj", "financial times",
+    "nikkei", "focus taiwan", "cna", "yonhap", "cnbc", "yahoo finance",
+    "investing.com", "marketwatch", "scmp", "xinhua", "opec", "semiconductor",
+    "trading economics", "ap news",
+)
+
+TARGETED_REPORT_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "tw_moea",
+        "label": "台湾经济部外销订单",
+        "query": '"Taiwan export orders" OR "MOEA export orders"',
+        "keywords": ("taiwan", "export orders"),
+        "takeaway": "全球 AI 服务器与消费电子供应链最硬的订单晴雨表，超预期利好科技股与铜。",
+    },
+    {
+        "key": "kr_exports",
+        "label": "韩国月度出口数据",
+        "query": '"South Korea exports" OR "Korea exports" chip',
+        "keywords": ("korea", "export"),
+        "takeaway": "全球芯片与外贸最早的月度风向标，韩国半导体出口走强通常领先全球科技股盈利。",
+    },
+    {
+        "key": "sia_chips",
+        "label": "SIA 全球半导体销售额",
+        "query": '"global semiconductor sales" OR "Semiconductor Industry Association" sales',
+        "keywords": ("semiconductor", "sales"),
+        "takeaway": "验证全球 AI 算力与芯片周期是否延续扩张，直接影响纳指与亚太科技链。",
+    },
+    {
+        "key": "cn_trade",
+        "label": "中国进出口贸易数据",
+        "query": '"China exports" OR "China trade surplus" customs',
+        "keywords": ("china", "export"),
+        "takeaway": "看外贸出口韧性与大宗商品进口量，直接影响 A股/港股出口链与铜/原油需求预期。",
+    },
+    {
+        "key": "cn_credit",
+        "label": "中国社融与新增信贷",
+        "query": '"China new yuan loans" OR "China social financing" PBOC',
+        "keywords": ("china", "loan"),
+        "takeaway": "衡量国内实体借钱意愿与放水力度的核心指标，社融超预期通常提振 A股与港股。",
+    },
+    {
+        "key": "cn_macro",
+        "label": "中国工业与消费数据",
+        "query": '"China industrial output" "retail sales"',
+        "keywords": ("china", "retail"),
+        "takeaway": "国家统计局月度国民经济运行报告，综合反映工厂开工、社会消费与基建地产温度。",
+    },
+    {
+        "key": "cn_pmi",
+        "label": "中国官方制造业 PMI",
+        "query": '"China official manufacturing PMI" OR "China factory activity" PMI',
+        "keywords": ("china", "pmi"),
+        "takeaway": "国内最早出炉的月度经济体检表：站上 50 荣枯线说明工厂订单回暖，利好 A股/港股与铜。",
+    },
+    {
+        "key": "opec_momr",
+        "label": "OPEC 月度原油市场报告",
+        "query": '"OPEC" "oil demand" monthly report',
+        "keywords": ("opec", "oil"),
+        "takeaway": "给出全球原油需求预测与产油国产量变化，直接牵动 WTI 与布伦特原油期货走势。",
+    },
+)
+
+
+def extract_report_facts_from_title(title: str) -> list[dict[str, str]]:
+    """Extract up to 2 concise verifiable numeric badges from a report wire headline (0 tokens)."""
+    facts: list[dict[str, str]] = []
+    seen_vals: set[str] = set()
+    text = str(title or "")
+
+    pct_match = re.search(
+        r"(?i)(?:(?:rise|rises|rose|jump|jumps|jumped|up|gain|gains|grow|grows|grew|surge|surges|surged|increase|increases|increased)\s+by\s+|"
+        r"(?:rise|rises|rose|jump|jumps|jumped|up|gain|gains|grow|grows|grew|surge|surges|surged|increase|increases|increased)\s+|"
+        r"(?:fall|falls|fell|drop|drops|dropped|down|decline|declines|declined|slip|slips|slipped|shrink|shrinks|shrank)\s+by\s+|"
+        r"(?:fall|falls|fell|drop|drops|dropped|down|decline|declines|declined|slip|slips|slipped|shrink|shrinks|shrank)\s+)?"
+        r"([+-]?\d+(?:\.\d+)?%)",
+        text,
+    )
+    if pct_match:
+        full = pct_match.group(0).lower()
+        val = pct_match.group(1)
+        if not val.startswith(("+", "-")):
+            if any(w in full for w in ("fall", "fell", "drop", "down", "decline", "slip", "shrink", "shrank")):
+                val = f"-{val}"
+            elif any(w in full for w in ("rise", "rose", "jump", "up", "gain", "grow", "grew", "surge", "increase")):
+                val = f"+{val}"
+        seen_vals.add(val)
+        facts.append({"label": "变化幅度", "value": val})
+
+    amt_match = re.search(r"(?i)\$(\d+(?:\.\d+)?)\s*(trillion|billion|million|t|b|m)\b", text)
+    if amt_match:
+        num = amt_match.group(1)
+        unit_raw = amt_match.group(2).lower()
+        unit = {"trillion": "T", "t": "T", "billion": "B", "b": "B", "million": "M", "m": "M"}[unit_raw]
+        val = f"${num}{unit}"
+        if val not in seen_vals:
+            seen_vals.add(val)
+            facts.append({"label": "规模", "value": val})
+
+    pmi_match = re.search(r"(?i)\bpmi\b[^0-9]{0,20}(\d{2}(?:\.\d+)?)\b", text)
+    if pmi_match and len(facts) < 2:
+        val = pmi_match.group(1)
+        if val not in seen_vals:
+            seen_vals.add(val)
+            facts.append({"label": "PMI 读数", "value": val})
+
+    return facts[:2]
+
+
+def build_targeted_report_snapshot(
+    spec: dict[str, Any],
+    entries: list[dict[str, Any]],
+    max_age_days: int = 45,
+    now_ts: float | None = None,
+) -> dict[str, Any] | None:
+    """Select the most authoritative recent wire headline for a non-FRED report and format a snapshot."""
+    now = float(now_ts if now_ts is not None else time.time())
+    cutoff = now - max_age_days * 86400
+    keywords = tuple(k.lower() for k in spec.get("keywords", ()))
+
+    best: tuple[tuple[int, int, float], dict[str, Any], list[dict[str, str]]] | None = None
+    for entry in entries or []:
+        title = str(entry.get("title") or "").strip()
+        if not title:
+            continue
+        ts = float(entry.get("ts") or 0)
+        if ts and ts < cutoff:
+            continue
+        hay = title.lower()
+        if keywords and not all(k in hay for k in keywords):
+            continue
+        source = str(entry.get("source") or "").strip()
+        src_l = source.lower()
+        is_auth = 1 if any(a in src_l or a in hay for a in AUTHORITATIVE_WIRE_SOURCES) else 0
+        facts = extract_report_facts_from_title(title)
+        has_num = 1 if facts else 0
+        score = (is_auth, has_num, ts)
+        if best is None or score > best[0]:
+            best = (score, entry, facts)
+
+    if best is None:
+        return None
+
+    _, chosen, facts = best
+    raw_title = str(chosen.get("title") or "").strip()
+    source = str(chosen.get("source") or "").strip()
+    if " - " in raw_title:
+        head_part, tail_part = raw_title.rsplit(" - ", 1)
+        if not source:
+            source = tail_part.strip()
+        clean_title = head_part.strip()
+    else:
+        clean_title = raw_title
+
+    pub_date = str(chosen.get("date") or "").strip()
+    if not pub_date and chosen.get("ts"):
+        pub_date = datetime.fromtimestamp(float(chosen["ts"]), tz=BEIJING_TZ).strftime("%Y-%m-%d")
+
+    out_facts = list(facts)
+    if len(out_facts) < 2 and pub_date:
+        out_facts.append({"label": "快讯日期", "value": pub_date})
+
+    src_label = source or "权威快讯"
+    detail = f"{clean_title}（{src_label}" + (f"，{pub_date}）" if pub_date else "）")
+    return {
+        "headline": clean_title,
+        "takeaway": spec.get("takeaway", ""),
+        "detail": detail,
+        "facts": out_facts[:2],
+        "source": src_label,
+        "url": str(chosen.get("url") or ""),
+    }
+
+
+def fetch_targeted_report_snapshots(timeout: int = 8) -> dict[str, Any]:
+    """0-Token targeted Google News RSS fallback snapshots for non-FRED APAC/China/OPEC reports."""
+    snapshots: dict[str, Any] = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+    }
+    for spec in TARGETED_REPORT_SPECS:
+        try:
+            q = urllib.parse.quote(spec["query"])
+            url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                xml_bytes = resp.read()
+            root = ET.fromstring(xml_bytes)
+            entries: list[dict[str, Any]] = []
+            for item in root.findall("./channel/item")[:12]:
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                pub_raw = (item.findtext("pubDate") or "").strip()
+                src_el = item.find("source")
+                source = (src_el.text or "").strip() if src_el is not None and src_el.text else ""
+                ts = 0.0
+                pub_date = ""
+                if pub_raw:
+                    try:
+                        dt = parsedate_to_datetime(pub_raw)
+                        ts = dt.timestamp()
+                        pub_date = dt.astimezone(BEIJING_TZ).strftime("%Y-%m-%d")
+                    except Exception:
+                        pass
+                entries.append(
+                    {"title": title, "source": source, "ts": ts, "date": pub_date, "url": link}
+                )
+            snap = build_targeted_report_snapshot(spec, entries)
+            if snap:
+                snapshots[spec["key"]] = snap
+        except Exception as exc:
+            print(f"Warning: targeted report snapshot {spec['key']} skipped: {exc}")
+    return snapshots
+
+
 def fetch_report_snapshots(fred: Fred) -> dict[str, Any]:
     """Best-effort official FRED snapshots for US NFP, CPI, Core PCE, and Retail Sales."""
     snapshots: dict[str, Any] = {}
@@ -1702,6 +1926,8 @@ def fetch_report_snapshots(fred: Fred) -> dict[str, Any]:
         print(f"Warning: INDPRO snapshot skipped: {exc}")
 
     snapshots.update(fetch_eia_inventory_snapshots())
+    for k, v in fetch_targeted_report_snapshots().items():
+        snapshots.setdefault(k, v)
     return snapshots
 
 
