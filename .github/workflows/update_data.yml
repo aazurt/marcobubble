@@ -34,6 +34,7 @@ jobs:
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           APP_ACCESS_KEY: ${{ secrets.APP_ACCESS_KEY }}
+          EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
         run: python scripts/fetch_data.py
 
       - name: Commit and push updated data
