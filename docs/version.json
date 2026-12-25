@@ -1,6 +1,8 @@
 {
-  "version": "3.3.1",
+  "version": "3.4.0",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
   "release_notes": "v3.3.1：中美重磅国家与行业报告升级——未来2周预告（新增中国官方PMI/CPI/社融/LPR/三驾马车/进出口、美国非农/CPI/核心PCE/ISM/零售及OPEC原油月报），发布后自动生成摘要并保留展示7天。",
-  "updated_at": "2026-12-25 11:40:00"
+  "updated_at": "2026-12-25 11:40:00",
+  "versionCode": 13,
+  "notes": "v3.4.0：Macro Pulse v4.0 双支柱+4条尾部熔断保险丝、零新增请求4组跨资产比率与安全气囊失效雷达、BIS/NYFed/海运官方RSS+Groq双模型分流、本地5/25再平衡与防御垫切换"
 }
