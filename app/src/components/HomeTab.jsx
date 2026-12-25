@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import WorldMap from './WorldMap';
 import TempBar from './TempBar';
-import { assetTemp, buildVerdict } from '../utils/plain';
+import { assetTemp, buildVerdict, evaluateCrossSignals } from '../utils/plain';
 
 export default function HomeTab({ data, onNavigate }) {
+  const [openSignalId, setOpenSignalId] = useState(null);
   const verdict = buildVerdict(data);
+  const crossSignals = evaluateCrossSignals(data);
   const assets = data.world_bubble || [];
   const regions = data.regions || [];
 
@@ -39,6 +41,51 @@ export default function HomeTab({ data, onNavigate }) {
           </button>
         </div>
       </section>
+
+      {crossSignals.length > 0 && (
+        <section className="data-card resonance-card">
+          <h3 className="card-title">跨资产共振警报</h3>
+          <div className="resonance-list">
+            {crossSignals.map((sig) => {
+              const isOpen = openSignalId === sig.id;
+              return (
+                <div
+                  key={sig.id}
+                  className={`resonance-item tone-${sig.tone || 'warm'}`}
+                >
+                  <button
+                    type="button"
+                    className="resonance-head"
+                    onClick={() => setOpenSignalId(isOpen ? null : sig.id)}
+                    aria-expanded={isOpen}
+                  >
+                    <span className="resonance-head-main">
+                      <span
+                        className="resonance-tag"
+                        style={{ color: sig.color, borderColor: `${sig.color}55`, background: `${sig.color}18` }}
+                      >
+                        {sig.tag}
+                      </span>
+                      <strong className="resonance-title">{sig.title}</strong>
+                    </span>
+                    <span className="chevron">{isOpen ? '▲' : '▼'}</span>
+                  </button>
+                  <p className="resonance-summary">{sig.summary}</p>
+                  {isOpen && Array.isArray(sig.evidence) && sig.evidence.length > 0 && (
+                    <div className="resonance-evidence">
+                      {sig.evidence.map((line, i) => (
+                        <span key={i} className="resonance-pill">
+                          {line}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="fold-split-grid">
         <section className="data-card">

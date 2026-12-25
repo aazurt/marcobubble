@@ -1,6 +1,6 @@
 {
-  "version": "3.2.4",
+  "version": "3.2.5",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
-  "release_notes": "v3.2.4：全新桌面图标；固定安装包签名支持后续直接覆盖更新；新增重要财经新闻摘要通知（展开可读结论与关键数据）；扩展 WSJ/Bloomberg/Reuters/欧央行/日本央行等权威信息源。",
-  "updated_at": "2026-12-18 10:40:00"
+  "release_notes": "v3.2.5：新增跨资产共振警报（滞胀警报、能源异动、高危背离、避险升温、顺风窗口、经济转暖），首页直接给大白话预警并接入系统通知；支持无缝覆盖更新。",
+  "updated_at": "2026-12-25 11:10:00"
 }

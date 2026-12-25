@@ -525,6 +525,118 @@ def build_plain_summary(
     }
 
 
+
+def build_cross_signals(
+    macro_pulse: dict[str, Any],
+    world_bubble: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compute cross-asset resonance / divergence alerts in plain Chinese."""
+    macro_score = float(macro_pulse.get("score", 50.0))
+    by_sym = {a["symbol"]: a for a in world_bubble}
+
+    def score_of(sym: str) -> float | None:
+        item = by_sym.get(sym)
+        return float(item["bubble_score"]) if item and item.get("bubble_score") is not None else None
+
+    def dev_of(sym: str) -> float | None:
+        item = by_sym.get(sym)
+        return float(item["ma200_dev"]) if item and item.get("ma200_dev") is not None else None
+
+    def fmt_ev(sym: str) -> str:
+        item = by_sym.get(sym)
+        if not item:
+            return ""
+        sc = round(float(item.get("bubble_score", 0)))
+        dv = float(item.get("ma200_dev", 0))
+        sign = "+" if dv >= 0 else ""
+        return f"{item['name']} {sc}分（较均线 {sign}{dv:.1f}%）"
+
+    signals: list[dict[str, Any]] = []
+
+    wti_s, brent_s, ng_s = score_of("CL=F"), score_of("BZ=F"), score_of("NG=F")
+    copper_s, gold_s, bond_s = score_of("HG=F"), score_of("GLD"), score_of("ZN=F")
+    spy_s, qqq_s = score_of("SPY"), score_of("QQQ")
+
+    oil_hot = (wti_s is not None and wti_s >= 65) or (brent_s is not None and brent_s >= 65)
+    bond_weak = bond_s is not None and bond_s <= 40
+    if oil_hot and bond_weak:
+        oil_sym = "BZ=F" if (brent_s or -1) >= (wti_s or -1) else "CL=F"
+        signals.append({
+            "id": "stagflation",
+            "tone": "hot",
+            "tag": "滞胀警报",
+            "title": "油价和利率一起往上冲",
+            "summary": "能源变贵、借钱也变贵，股市和普通消费承压，别轻易追高。",
+            "evidence": [x for x in (fmt_ev(oil_sym), fmt_ev("ZN=F")) if x],
+        })
+
+    energy_extreme = [
+        sym for sym in ("CL=F", "BZ=F", "NG=F")
+        if ((score_of(sym) or 0) >= 75) or ((dev_of(sym) or 0) >= 20)
+    ]
+    if energy_extreme:
+        signals.append({
+            "id": "energy_shock",
+            "tone": "hot",
+            "tag": "能源异动",
+            "title": "能源价格冲得太猛了",
+            "summary": "原油或天然气远高于常年均价，可能推高物价并压缩降息空间。",
+            "evidence": [fmt_ev(sym) for sym in energy_extreme if fmt_ev(sym)],
+        })
+
+    us_hot = [sym for sym in ("SPY", "QQQ") if (score_of(sym) or 0) >= 70]
+    if macro_score < 45 and us_hot:
+        signals.append({
+            "id": "liquidity_divergence",
+            "tone": "hot",
+            "tag": "高危背离",
+            "title": "钱在收紧，美股却还在高位",
+            "summary": "市场上的钱没变多，但美股已经偏贵，小心随时补跌。",
+            "evidence": [f"宏观流动性 {round(macro_score)}分"] + [fmt_ev(s) for s in us_hot],
+        })
+
+    safe_strong = [sym for sym in ("GLD", "ZN=F") if (score_of(sym) or 0) >= 60]
+    growth_weak = (copper_s is not None and copper_s <= 40) or (
+        spy_s is not None and spy_s <= 40 and qqq_s is not None and qqq_s <= 40
+    )
+    if safe_strong and growth_weak:
+        weak_refs = [sym for sym in ("HG=F", "SPY", "QQQ") if score_of(sym) is not None and score_of(sym) <= 40]
+        signals.append({
+            "id": "risk_off",
+            "tone": "warm",
+            "tag": "避险升温",
+            "title": "大资金正在躲进避险资产",
+            "summary": "黄金或美债走强，而铜和股市偏弱，说明市场在担心经济降温。",
+            "evidence": [fmt_ev(s) for s in safe_strong[:1] + weak_refs[:2]],
+        })
+
+    cheap_core = [
+        a["symbol"] for a in world_bubble
+        if a.get("category") in {"美股", "A股", "港股", "日股", "商品"} and float(a.get("bubble_score", 50)) <= 30
+    ]
+    if macro_score >= 60 and cheap_core:
+        signals.append({
+            "id": "tailwind_resonance",
+            "tone": "cold",
+            "tag": "顺风窗口",
+            "title": "钱松又有便宜货，可以慢慢买",
+            "summary": "大环境水龙头开着，又有核心资产在低位，适合分批布局。",
+            "evidence": [f"宏观流动性 {round(macro_score)}分"] + [fmt_ev(s) for s in cheap_core[:2]],
+        })
+
+    if not oil_hot and macro_score >= 50 and (copper_s or 0) >= 65 and (spy_s or 0) >= 60:
+        signals.append({
+            "id": "reflation",
+            "tone": "cool",
+            "tag": "经济转暖",
+            "title": "实体和股市一起转暖",
+            "summary": "铜价和股市同步走强，说明全球制造业和赚钱预期都在回暖。",
+            "evidence": [fmt_ev("HG=F"), fmt_ev("SPY")],
+        })
+
+    return signals
+
+
 def main() -> None:
     api_key = os.environ.get("FRED_API_KEY", "").strip()
     if not api_key:
@@ -542,6 +654,7 @@ def main() -> None:
     world_bubble = build_world_bubble(start_date, dgs10_latest)
     regions = build_regions(world_bubble)
     summary = build_plain_summary(macro_pulse, world_bubble)
+    cross_signals = build_cross_signals(macro_pulse, world_bubble)
 
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     payload = {
@@ -551,6 +664,7 @@ def main() -> None:
         "regions": regions,
         "macro_pulse": macro_pulse,
         "world_bubble": world_bubble,
+        "cross_signals": cross_signals,
     }
 
     encrypted = write_payload_envelope(ENC_OUTPUT_PATH, payload, access_key)

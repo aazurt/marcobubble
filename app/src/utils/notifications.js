@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { evaluateCrossSignals } from './plain';
 import {
   NEWS_NOTIFIED_KEYS_STORAGE_KEY,
   NOTIFICATION_PREFS_STORAGE_KEY,
@@ -150,6 +151,17 @@ export function evaluateAlerts(data) {
         label: `${asset.name}便宜了`
       });
     }
+  }
+
+  const resonance = evaluateCrossSignals(data).filter(
+    (s) => s.tone === 'hot' || s.tone === 'warm'
+  );
+  for (const sig of resonance) {
+    alerts.push({
+      type: 'resonance',
+      level: sig.tone === 'hot' ? 'danger' : 'warning',
+      label: `【${sig.tag}】${sig.title}`
+    });
   }
 
   return alerts;
