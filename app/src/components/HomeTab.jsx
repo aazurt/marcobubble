@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import WorldMap from './WorldMap';
 import TempBar from './TempBar';
-import { assetTemp, buildVerdict, evaluateCrossSignalsFull } from '../utils/plain';
+import { assetTemp, buildVerdict, buildWatchtowerSummary, evaluateCrossSignalsFull } from '../utils/plain';
 import { getMacroReportBoard } from '../utils/macroCalendar';
 import {
   evaluateBoundedDca,
@@ -24,11 +24,13 @@ export default function HomeTab({
   const [openSignalId, setOpenSignalId] = useState(null);
   const [fuseExpanded, setFuseExpanded] = useState(false);
   const [radarExpanded, setRadarExpanded] = useState(false);
+  const [watchtowerExpanded, setWatchtowerExpanded] = useState(false);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [calendarTab, setCalendarTab] = useState('upcoming');
 
   const verdict = buildVerdict(data);
   const { triggered: crossSignals, allRules } = evaluateCrossSignalsFull(data);
+  const watchtower = buildWatchtowerSummary(data);
   const { upcoming: upcomingReports, recent: recentReports } = getMacroReportBoard(
     newsData,
     data?.report_snapshots
@@ -354,8 +356,72 @@ export default function HomeTab({
                   </span>
                 </div>
                 <div className="radar-rule-cond">{rule.condition}</div>
+                {Array.isArray(rule.evidence) && rule.evidence.length > 0 && (
+                  <div className="resonance-evidence" style={{ marginTop: 6, paddingTop: 0 }}>
+                    {rule.evidence.map((line, i) => (
+                      <span key={i} className="resonance-pill">
+                        {line}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      <section className="data-card watchtower-card">
+        <button
+          type="button"
+          className="resonance-radar-bar"
+          onClick={() => setWatchtowerExpanded((v) => !v)}
+          aria-expanded={watchtowerExpanded}
+        >
+          <span className="resonance-radar-left">
+            <span className={`radar-dot ${watchtower.hasAlert ? 'active' : 'calm'}`} />
+            <span className="card-title" style={{ margin: 0 }}>
+              安全岗哨总览
+            </span>
+          </span>
+          <span className="resonance-radar-right">
+            <span className="resonance-radar-status">{watchtower.headline}</span>
+            <span className="chevron">{watchtowerExpanded ? '▲' : '▼'}</span>
+          </span>
+        </button>
+
+        {watchtowerExpanded && (
+          <div className="watchtower-body">
+            <div className="watchtower-group-title">4 条尾部熔断保险丝</div>
+            <div className="watchtower-grid">
+              {watchtower.fuses.map((f) => (
+                <div key={f.id} className={`watchtower-tile status-${f.status}`}>
+                  <div className="watchtower-tile-top">
+                    <span>{f.name}</span>
+                    <strong>{f.word}</strong>
+                  </div>
+                  <div className="watchtower-tile-val">{f.reading}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="watchtower-group-title">跨资产与全球晴雨表</div>
+            <div className="watchtower-grid">
+              {watchtower.ratios.map((r) => (
+                <div key={r.id} className={`watchtower-tile status-${r.status}`}>
+                  <div className="watchtower-tile-top">
+                    <span>{r.name}</span>
+                    <strong>{r.word}</strong>
+                  </div>
+                  <div className="watchtower-tile-val">{r.reading}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="watchtower-group-title">月末 10 月生命线巡航</div>
+            <div className={`watchtower-sma-row status-${watchtower.sma10m.status}`}>
+              {watchtower.sma10m.summary}
+            </div>
           </div>
         )}
       </section>

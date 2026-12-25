@@ -1,8 +1,8 @@
 {
-  "version": "4.0.0",
+  "version": "4.0.1",
   "apk_url": "https://github.com/aazurt/marcobubble/releases/latest/download/app-debug.apk",
   "release_notes": "v3.3.1：中美重磅国家与行业报告升级——未来2周预告（新增中国官方PMI/CPI/社融/LPR/三驾马车/进出口、美国非农/CPI/核心PCE/ISM/零售及OPEC原油月报），发布后自动生成摘要并保留展示7天。",
   "updated_at": "2026-12-25 11:40:00",
-  "versionCode": 14,
-  "notes": "v4.0.0 完整里程碑：双支柱+4尾部熔断、日债利差与中国信贷脉冲、3-2-1裂解价差/GSCPI/GPR、亚太科技景气日历+买方播客RSS、5/25再平衡+有界估值定投+月末10月均线刹车、个人/商用双轨与R2迁移支持"
+  "versionCode": 15,
+  "notes": "v4.0.1：新增默认折叠「安全岗哨总览」（4条熔断保险丝+跨资产晴雨表+10月生命线实时读数），并在跨资产共振雷达未触发项下方直接展示当前实时证据读数"
 }

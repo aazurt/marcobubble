@@ -344,3 +344,180 @@ export function relativeTime(ts, fallback = '') {
   if (seconds < 86400) return `${Math.round(seconds / 3600)}小时前`;
   return `${Math.round(seconds / 86400)}天前`;
 }
+
+export function buildWatchtowerSummary(data) {
+  const mp = data?.macro_pulse || {};
+  const tel = mp.tail_telemetry || {};
+  const activeFuseMap = Object.fromEntries(
+    (Array.isArray(mp.active_fuses) ? mp.active_fuses : []).map((f) => [f.id, f])
+  );
+
+  const fmtNum = (val, suffix = '', digits = 1, signed = false) => {
+    if (val === null || val === undefined || !Number.isFinite(Number(val))) return '待更新';
+    const n = Number(val);
+    const sign = signed && n > 0 ? '+' : '';
+    return `${sign}${n.toFixed(digits)}${suffix}`;
+  };
+
+  const fuses = [
+    {
+      id: 'credit_stress',
+      name: '企业信用利差',
+      status: activeFuseMap.credit_stress ? 'alert' : 'ok',
+      word: activeFuseMap.credit_stress ? `熔断 ${activeFuseMap.credit_stress.penalty}分` : '安全',
+      reading:
+        tel.hy_oas_bps != null
+          ? `HY OAS ${fmtNum(tel.hy_oas_bps, ' bps', 0)}`
+          : tel.ofr_fsi_credit != null
+            ? `OFR信用 ${fmtNum(tel.ofr_fsi_credit, '', 2, true)}`
+            : '待同步'
+    },
+    {
+      id: 'vol_inversion',
+      name: '恐慌期限倒挂',
+      status: activeFuseMap.vol_inversion ? 'alert' : 'ok',
+      word: activeFuseMap.vol_inversion ? `熔断 ${activeFuseMap.vol_inversion.penalty}分` : '安全',
+      reading:
+        tel.vix_ratio != null
+          ? `VIX/VIX3M ${fmtNum(tel.vix_ratio, '', 2)}`
+          : '待同步'
+    },
+    {
+      id: 'repo_freeze',
+      name: '美元现金管道',
+      status: activeFuseMap.repo_freeze ? 'alert' : 'ok',
+      word: activeFuseMap.repo_freeze ? `熔断 ${activeFuseMap.repo_freeze.penalty}分` : '顺畅',
+      reading:
+        tel.sofr_iorb_bps != null
+          ? `SOFR-IORB ${fmtNum(tel.sofr_iorb_bps, ' bps', 1, true)}`
+          : '待同步'
+    },
+    {
+      id: 'jpy_carry_unwind',
+      name: '日元套息踩踏',
+      status: activeFuseMap.jpy_carry_unwind ? 'alert' : 'ok',
+      word: activeFuseMap.jpy_carry_unwind ? `熔断 ${activeFuseMap.jpy_carry_unwind.penalty}分` : '平稳',
+      reading:
+        tel.usdjpy_5d_pct != null
+          ? `USD/JPY 5日 ${fmtNum(tel.usdjpy_5d_pct, '%', 1, true)}`
+          : '待同步'
+    }
+  ];
+
+  const cr = data?.cross_ratios || {};
+  const ratios = [];
+
+  if (cr.stock_bond_corr) {
+    const sb = cr.stock_bond_corr;
+    ratios.push({
+      id: 'stock_bond_corr',
+      name: '股债安全气囊',
+      status: sb.regime === 'airbag_failed' ? 'alert' : sb.regime === 'airbag_ok' ? 'ok' : 'warn',
+      word: sb.regime === 'airbag_failed' ? '失效' : sb.regime === 'airbag_ok' ? '有效' : '偏钝',
+      reading: `126日相关 ${fmtNum(sb.corr_126d, '', 2, true)}`
+    });
+  } else {
+    ratios.push({ id: 'stock_bond_corr', name: '股债安全气囊', status: 'ok', word: '待同步', reading: '等待v4数据更新' });
+  }
+
+  if (cr.brent_wti) {
+    ratios.push({
+      id: 'brent_wti',
+      name: '布伦特-WTI价差',
+      status: cr.brent_wti.geo_shock ? 'alert' : 'ok',
+      word: cr.brent_wti.geo_shock ? '地缘溢价' : '平稳',
+      reading: `$${fmtNum(cr.brent_wti.spread, '/桶', 1)}`
+    });
+  } else {
+    ratios.push({ id: 'brent_wti', name: '布伦特-WTI价差', status: 'ok', word: '待同步', reading: '等待v4数据更新' });
+  }
+
+  if (cr.copper_gold) {
+    const cg = cr.copper_gold;
+    ratios.push({
+      id: 'copper_gold',
+      name: '铜金比（经济体温）',
+      status: cg.regime === 'cooling' ? 'warn' : 'ok',
+      word: cg.regime === 'expansion' ? '扩张' : cg.regime === 'cooling' ? '降温' : '中性',
+      reading: `动量 ${fmtNum(cg.tanh_z, '', 2, true)}`
+    });
+  } else {
+    ratios.push({ id: 'copper_gold', name: '铜金比（经济体温）', status: 'ok', word: '待同步', reading: '等待v4数据更新' });
+  }
+
+  if (cr.gold_silver) {
+    const gs = cr.gold_silver;
+    ratios.push({
+      id: 'gold_silver',
+      name: '金银比（避险情绪）',
+      status: gs.risk_off ? 'warn' : 'ok',
+      word: gs.risk_off ? '避险偏紧' : gs.speculative_hot ? '投机偏热' : '正常',
+      reading: `${fmtNum(gs.ratio, '', 1)}`
+    });
+  } else {
+    ratios.push({ id: 'gold_silver', name: '金银比（避险情绪）', status: 'ok', word: '待同步', reading: '等待v4数据更新' });
+  }
+
+  if (cr.crack_321) {
+    ratios.push({
+      id: 'crack_321',
+      name: '3-2-1 原油裂解',
+      status: cr.crack_321.inflation_alert ? 'alert' : cr.crack_321.demand_weak ? 'warn' : 'ok',
+      word: cr.crack_321.inflation_alert ? '通胀警报' : cr.crack_321.demand_weak ? '需求偏弱' : '正常',
+      reading: `$${fmtNum(cr.crack_321.spread, '/桶', 1)}`
+    });
+  }
+  if (cr.gscpi) {
+    ratios.push({
+      id: 'gscpi',
+      name: '全球供应链 (GSCPI)',
+      status: cr.gscpi.supply_chain_alert ? 'warn' : 'ok',
+      word: cr.gscpi.supply_chain_alert ? '承压' : '顺畅',
+      reading: `${fmtNum(cr.gscpi.value, 'σ', 2, true)}`
+    });
+  }
+  if (cr.gpr) {
+    ratios.push({
+      id: 'gpr',
+      name: '地缘风险 (GPR)',
+      status: cr.gpr.elevated ? 'warn' : 'ok',
+      word: cr.gpr.elevated ? '高位' : '平稳',
+      reading: `${fmtNum(cr.gpr.value, '', 0)}`
+    });
+  }
+
+  const assets = Array.isArray(data?.world_bubble) ? data.world_bubble : [];
+  const coreWithSma = assets.filter(
+    (a) => ['美股', 'A股', '港股', '日股'].includes(a.category) && a.sma10m
+  );
+  const belowAssets = coreWithSma.filter((a) => a.sma10m.below_buffer);
+  const sma10m = {
+    checkedCount: coreWithSma.length,
+    belowCount: belowAssets.length,
+    belowNames: belowAssets.map((a) => a.name),
+    status: belowAssets.length > 0 ? 'warn' : 'ok',
+    summary:
+      coreWithSma.length === 0
+        ? '等待下次数据更新后自动监测核心股市 10 月生命线'
+        : belowAssets.length > 0
+          ? `${belowAssets.map((a) => a.name).join('、')} 跌破 10 月均线 2% 缓冲`
+          : `${coreWithSma.length} 个核心股市均稳站 10 月生命线上方`
+  };
+
+  const alertCount =
+    fuses.filter((f) => f.status === 'alert').length +
+    ratios.filter((r) => r.status === 'alert').length +
+    (sma10m.belowCount > 0 ? 1 : 0);
+
+  return {
+    hasAlert: alertCount > 0,
+    alertCount,
+    headline:
+      alertCount > 0
+        ? `岗哨亮灯 ${alertCount} 项（点开查看明细）`
+        : `4 保险丝 · ${ratios.length} 晴雨表 · 10 月线均正常`,
+    fuses,
+    ratios,
+    sma10m
+  };
+}
