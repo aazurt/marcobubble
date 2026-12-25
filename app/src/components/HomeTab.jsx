@@ -17,6 +17,7 @@ export default function HomeTab({
   portfolioTick
 }) {
   const [openSignalId, setOpenSignalId] = useState(null);
+  const [fuseExpanded, setFuseExpanded] = useState(false);
   const [radarExpanded, setRadarExpanded] = useState(false);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [calendarTab, setCalendarTab] = useState('upcoming');
@@ -69,6 +70,47 @@ export default function HomeTab({
           </button>
         </div>
       </section>
+
+      {verdict.fuses && verdict.fuses.length > 0 && (
+        <section className="data-card fuse-alert-card">
+          <button
+            type="button"
+            className="resonance-radar-bar"
+            onClick={() => setFuseExpanded((v) => !v)}
+            aria-expanded={fuseExpanded}
+          >
+            <span className="resonance-radar-left">
+              <span className="fuse-penalty-pill">
+                熔断 {verdict.fusePenalty || verdict.fuses[0].penalty} 分
+              </span>
+              <span className="fuse-alert-headline">{verdict.fuses[0].headline}</span>
+            </span>
+            <span className="resonance-radar-right">
+              <span className="chevron">{fuseExpanded ? '▲' : '▼'}</span>
+            </span>
+          </button>
+          {fuseExpanded && (
+            <div className="fuse-detail-list">
+              {verdict.fuses.map((f) => (
+                <div key={f.id} className="fuse-detail-item">
+                  <div className="fuse-detail-top">
+                    <strong>{f.title}</strong>
+                    <span className="fuse-penalty-pill">{f.penaltyLabel}</span>
+                  </div>
+                  {f.plainDesc && <p className="fuse-detail-desc">{f.plainDesc}</p>}
+                  {f.evidence.length > 0 && (
+                    <div className="resonance-evidence">
+                      {f.evidence.map((ev, idx) => (
+                        <span key={idx} className="resonance-pill">{ev}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {(upcomingReports.length > 0 || recentReports.length > 0) && (
         <section

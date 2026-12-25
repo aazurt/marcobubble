@@ -8,8 +8,10 @@ Macro Pulse + World Bubble v3.0 Data Engine
 
 from __future__ import annotations
 
+import io
 import os
 import sys
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -313,19 +315,249 @@ def build_asset_plain_verdict(
     return f"{name}当前{dev_desc}，{rsi_desc}{erp_desc}；{tail}"
 
 
+OFR_FSI_CSV_URL = "https://www.financialresearch.gov/financial-stress-index/data/fsi.csv"
+MACRO_V4_WEIGHTS: dict[str, float] = {
+    "net_liquidity": 0.25,
+    "repo_plumbing": 0.10,
+    "g3_carry": 0.10,
+    "nfci_core": 0.20,
+    "dfii10": 0.15,
+    "broad_usd": 0.10,
+    "yield_curve": 0.10,
+}
+
+
+def fetch_fred_optional(fred: Fred, series_id: str, start_date: str) -> pd.Series:
+    try:
+        return fetch_fred_series(fred, series_id, start_date)
+    except Exception as exc:
+        print(f"WARN: FRED optional series {series_id} unavailable: {exc}")
+        return pd.Series(dtype="float64")
+
+
+def fetch_yf_optional(symbol: str, start_date: str) -> pd.Series:
+    try:
+        return fetch_yf_close(symbol, start_date)
+    except Exception as exc:
+        print(f"WARN: Yahoo optional symbol {symbol} unavailable: {exc}")
+        return pd.Series(dtype="float64")
+
+
+def fetch_ofr_fsi_credit(timeout: int = 12) -> float | None:
+    try:
+        req = urllib.request.Request(
+            OFR_FSI_CSV_URL,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; MacroBubble/4.0)",
+                "Accept": "text/csv,*/*",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        df = pd.read_csv(io.StringIO(raw))
+        credit_col = next((c for c in df.columns if c.strip().lower() == "credit"), None)
+        if not credit_col:
+            return None
+        vals = pd.to_numeric(df[credit_col], errors="coerce").dropna()
+        if vals.empty:
+            return None
+        return round(float(vals.iloc[-1]), 3)
+    except Exception as exc:
+        print(f"WARN: OFR FSI CSV unavailable: {exc}")
+        return None
+
+
+def filter_month_end_spikes(series: pd.Series) -> pd.Series:
+    """Drop observations within +/- 1 business day of calendar month-end to remove repo window-dressing spikes."""
+    if series is None or series.empty:
+        return pd.Series(dtype="float64")
+    s = series.dropna().copy()
+    if s.empty:
+        return s
+    idx = pd.to_datetime(s.index)
+    keep_mask = []
+    for ts in idx:
+        month_end = ts + pd.offsets.BMonthEnd(0)
+        prev_bday_of_end = month_end - pd.offsets.BDay(1)
+        prev_month_end = ts - pd.offsets.BMonthEnd(1)
+        first_bday_of_month = prev_month_end + pd.offsets.BDay(1)
+        is_window = (
+            ts.normalize() == month_end.normalize()
+            or ts.normalize() == prev_bday_of_end.normalize()
+            or ts.normalize() == first_bday_of_month.normalize()
+        )
+        keep_mask.append(not is_window)
+    return s[pd.Series(keep_mask, index=s.index)]
+
+
+def calc_macro_pulse_v4(
+    pillar_scores: dict[str, float],
+    fuse_inputs: dict[str, Any],
+    sahm_value: float | None = None,
+) -> dict[str, Any]:
+    """Orthogonal two-pillar base score (45% Liquidity/Plumbing + 55% Financial Conditions) + asymmetric tail fuses (cap -35)."""
+    def _s(key: str) -> float:
+        val = pillar_scores.get(key)
+        return float(val) if val is not None and np.isfinite(val) else 50.0
+
+    pillar_a = round(
+        (_s("net_liquidity") * 25.0 + _s("repo_plumbing") * 10.0 + _s("g3_carry") * 10.0) / 45.0,
+        1,
+    )
+    pillar_b = round(
+        (_s("nfci_core") * 20.0 + _s("dfii10") * 15.0 + _s("broad_usd") * 10.0 + _s("yield_curve") * 10.0) / 55.0,
+        1,
+    )
+    base_score = round(sum(_s(k) * w for k, w in MACRO_V4_WEIGHTS.items()), 1)
+
+    active_fuses: list[dict[str, Any]] = []
+
+    # Fuse 1: Credit stress (HY OAS > 500 bps or 20d widening > +100 bps or OFR FSI Credit > +1.5)
+    hy_oas = fuse_inputs.get("hy_oas_bps")
+    hy_chg = fuse_inputs.get("hy_oas_20d_change_bps")
+    ofr_credit = fuse_inputs.get("ofr_fsi_credit")
+    credit_pen = 0.0
+    credit_ev: list[str] = []
+    if hy_oas is not None and hy_oas > 500.0:
+        credit_pen = min(credit_pen, -15.0)
+        credit_ev.append(f"高收益债利差 {hy_oas:.0f} bps (>500)")
+    if ofr_credit is not None and ofr_credit > 1.5:
+        credit_pen = min(credit_pen, -10.0)
+        credit_ev.append(f"OFR信用压力 +{ofr_credit:.2f} (>1.5)")
+    if hy_chg is not None and hy_chg > 100.0:
+        credit_pen = min(credit_pen, -8.0)
+        credit_ev.append(f"20日利差急扩 +{hy_chg:.0f} bps")
+    if credit_pen < 0:
+        active_fuses.append({
+            "id": "credit_stress",
+            "title": "企业借钱风险警报",
+            "penalty": credit_pen,
+            "plain_desc": "资质较差的企业借钱突然变贵，债券市场已经嗅到违约与信用紧缩风险。",
+            "evidence": credit_ev,
+        })
+
+    # Fuse 2: Volatility term-structure inversion (VIX/VIX3M > 1.15 or > 1.00 for >= 2 days)
+    vix_ratio = fuse_inputs.get("vix_ratio")
+    vix_gt1_days = int(fuse_inputs.get("vix_ratio_gt1_days") or 0)
+    vol_pen = 0.0
+    vol_ev: list[str] = []
+    if vix_ratio is not None and vix_ratio > 1.15:
+        vol_pen = -10.0
+        vol_ev.append(f"VIX/VIX3M = {vix_ratio:.2f} (>1.15)")
+    elif vix_ratio is not None and vix_ratio > 1.00 and vix_gt1_days >= 2:
+        vol_pen = -5.0
+        vol_ev.append(f"VIX/VIX3M = {vix_ratio:.2f}（已倒挂 {vix_gt1_days} 天）")
+    if vol_pen < 0:
+        active_fuses.append({
+            "id": "vol_inversion",
+            "title": "短期恐慌倒挂警报",
+            "penalty": vol_pen,
+            "plain_desc": "华尔街眼前 1 个月恐慌度超过了未来 3 个月，说明资金正在火烧眉毛抢买短期保险。",
+            "evidence": vol_ev,
+        })
+
+    # Fuse 3: Dollar repo plumbing freeze (non-month-end SOFR - IORB > +20 bps or SRF > $30B)
+    sofr_iorb = fuse_inputs.get("sofr_iorb_bps")
+    srf_b = fuse_inputs.get("srf_billion")
+    repo_pen = 0.0
+    repo_ev: list[str] = []
+    if (sofr_iorb is not None and sofr_iorb > 30.0) or (srf_b is not None and srf_b > 50.0):
+        repo_pen = -10.0
+    elif (sofr_iorb is not None and sofr_iorb > 20.0) or (srf_b is not None and srf_b > 30.0):
+        repo_pen = -5.0
+    if sofr_iorb is not None and sofr_iorb > 20.0:
+        repo_ev.append(f"SOFR-IORB +{sofr_iorb:.1f} bps")
+    if srf_b is not None and srf_b > 30.0:
+        repo_ev.append(f"美联储SRF动用 ${srf_b:.1f}B")
+    if repo_pen < 0:
+        active_fuses.append({
+            "id": "repo_freeze",
+            "title": "美元现金管道卡顿",
+            "penalty": repo_pen,
+            "plain_desc": "银行间隔夜拆借美元利率冲破常规水位或被迫向央行紧急借钱，说明金融管道真的缺现金了。",
+            "evidence": repo_ev,
+        })
+
+    # Fuse 4: JPY carry unwind (USD/JPY 5-day plunge > 4% AND VIX > 25)
+    usdjpy_5d = fuse_inputs.get("usdjpy_5d_pct")
+    vix_val = fuse_inputs.get("vix")
+    if usdjpy_5d is not None and vix_val is not None and usdjpy_5d < -4.0 and vix_val > 25.0:
+        active_fuses.append({
+            "id": "jpy_carry_unwind",
+            "title": "日元套息平仓踩踏",
+            "penalty": -5.0,
+            "plain_desc": "日元短线急涨叠加美股恐慌飙升，借便宜日元加杠杆的资金可能被迫跨市场抛售还债。",
+            "evidence": [f"USD/JPY 5日 {usdjpy_5d:.1f}%", f"VIX {vix_val:.1f}"],
+        })
+
+    raw_penalty = sum(f["penalty"] for f in active_fuses)
+    fuse_penalty = max(-35.0, round(raw_penalty, 1))
+    final_score = max(0.0, round(base_score + fuse_penalty, 1))
+
+    if final_score >= 65:
+        status = "宽松"
+    elif final_score >= 35:
+        status = "中性"
+    else:
+        status = "紧缩"
+
+    sahm_triggered = sahm_value is not None and float(sahm_value) >= 0.50
+    sahm_tag = {
+        "value": round(float(sahm_value), 2) if sahm_value is not None else None,
+        "triggered": sahm_triggered,
+        "label": "萨姆规则衰退辅助观察",
+        "note": (
+            f"当前 {float(sahm_value):.2f}%（>=0.50% 警戒线，历史上有供给扩张误报，仅作辅助参考，不计入主分）"
+            if sahm_value is not None and sahm_triggered
+            else (
+                f"当前 {float(sahm_value):.2f}%（低于 0.50% 警戒线，仅作辅助参考，不计入主分）"
+                if sahm_value is not None
+                else "暂无读数（仅作辅助参考，不计入主分）"
+            )
+        ),
+    }
+
+    return {
+        "base_score": base_score,
+        "fuse_penalty": fuse_penalty,
+        "score": final_score,
+        "status": status,
+        "active_fuses": active_fuses,
+        "pillars": {
+            "liquidity_plumbing": pillar_a,
+            "financial_conditions": pillar_b,
+        },
+        "sahm_tag": sahm_tag,
+    }
+
+
 def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], float]:
-    print("Fetching FRED series (WALCL, WTREGEN, RRPONTSYD, NFCI, DFII10, DGS10)...")
+    print("Fetching FRED series for Macro Pulse v4.0...")
     walcl = fetch_fred_series(fred, "WALCL", start_date)
     wtregen = fetch_fred_series(fred, "WTREGEN", start_date)
     rrp = fetch_fred_series(fred, "RRPONTSYD", start_date)
-    nfci = fetch_fred_series(fred, "NFCI", start_date)
+    srf = fetch_fred_optional(fred, "RPONTSYD", start_date)
+    nfci_credit = fetch_fred_optional(fred, "NFCICREDIT", start_date)
+    nfci_leverage = fetch_fred_optional(fred, "NFCILEVERAGE", start_date)
+    nfci_fallback = fetch_fred_optional(fred, "NFCI", start_date)
     dfii10 = fetch_fred_series(fred, "DFII10", start_date)
     dgs10 = fetch_fred_series(fred, "DGS10", start_date)
+    dtwexbgs = fetch_fred_optional(fred, "DTWEXBGS", start_date)
+    sofr = fetch_fred_optional(fred, "SOFR", start_date)
+    iorb = fetch_fred_optional(fred, "IORB", start_date)
+    hy_oas = fetch_fred_optional(fred, "BAMLH0A0HYM2", start_date)
+    t10y3m = fetch_fred_optional(fred, "T10Y3M", start_date)
+    t10y2y = fetch_fred_optional(fred, "T10Y2Y", start_date)
+    sahm = fetch_fred_optional(fred, "SAHMREALTIME", start_date)
+    ofr_fsi_credit = fetch_ofr_fsi_credit()
 
-    print("Fetching US Dollar Index (DX-Y.NYB)...")
-    dxy = fetch_yf_close("DX-Y.NYB", start_date)
+    print("Fetching Yahoo volatility & FX series (^VIX, ^VIX3M, ^MOVE, USDJPY=X)...")
+    vix = fetch_yf_optional("^VIX", start_date)
+    vix3m = fetch_yf_optional("^VIX3M", start_date)
+    move = fetch_yf_optional("^MOVE", start_date)
+    usdjpy = fetch_yf_optional("USDJPY=X", start_date)
 
-    # 1. Net Liquidity 13-week momentum (35%)
+    # 1. Net Liquidity 13-week momentum (Pillar A: 25%)
     liq_df = pd.concat(
         {"walcl": walcl, "tga": wtregen, "rrp_m": rrp * 1000.0},
         axis=1,
@@ -337,72 +569,198 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
     liq_latest_trillion = round(float(net_liq.iloc[-1]) / 1_000_000.0, 2)
     liq_mom_latest = round(float(net_liq_mom.iloc[-1]), 2)
 
-    # 2. NFCI (25%)
-    nfci_clean = nfci.dropna()
-    nfci_score = calc_percentile(nfci_clean, reverse=True, years=5)
-    nfci_latest = round(float(nfci_clean.iloc[-1]), 3)
+    # 2. Dollar repo plumbing (Pillar A: 10% — filtered SOFR - IORB in bps + SRF)
+    sofr_iorb_bps_series = pd.Series(dtype="float64")
+    if not sofr.empty and not iorb.empty:
+        repo_df = pd.concat({"sofr": sofr, "iorb": iorb}, axis=1).sort_index().ffill().dropna()
+        if not repo_df.empty:
+            sofr_iorb_bps_series = filter_month_end_spikes((repo_df["sofr"] - repo_df["iorb"]) * 100.0)
+    if not sofr_iorb_bps_series.empty:
+        repo_15d = sofr_iorb_bps_series.rolling(15, min_periods=5).mean().dropna()
+        repo_score = calc_percentile(repo_15d if not repo_15d.empty else sofr_iorb_bps_series, reverse=True, years=5)
+        sofr_iorb_latest = round(float(sofr_iorb_bps_series.iloc[-1]), 1)
+    else:
+        repo_score = 50.0
+        sofr_iorb_latest = 0.0
+    rrp_latest_b = round(float(rrp.dropna().iloc[-1]), 1) if not rrp.dropna().empty else 0.0
+    srf_clean = filter_month_end_spikes(srf)
+    srf_billion = round(float(srf_clean.iloc[-1]), 1) if not srf_clean.empty else 0.0
 
-    # 3. DFII10 (20%)
+    # 3. G3 carry & FX stability (Pillar A: 10% — USD/JPY 20d stability proxy in Phase 1)
+    usdjpy_clean = usdjpy.dropna()
+    usdjpy_5d_pct: float | None = None
+    if len(usdjpy_clean) >= 25:
+        usdjpy_5d_pct = round(float((usdjpy_clean.iloc[-1] / usdjpy_clean.iloc[-6] - 1.0) * 100.0), 2)
+        jpy_vol20 = (usdjpy_clean.pct_change().rolling(20).std() * np.sqrt(252) * 100.0).dropna()
+        g3_score = calc_percentile(jpy_vol20, reverse=True, years=5) if not jpy_vol20.empty else 50.0
+        usdjpy_latest = round(float(usdjpy_clean.iloc[-1]), 2)
+    else:
+        g3_score = 50.0
+        usdjpy_latest = 0.0
+
+    # 4. NFCI Core: 0.5 * NFCICREDIT + 0.5 * NFCILEVERAGE (Pillar B: 20%)
+    if not nfci_credit.empty and not nfci_leverage.empty:
+        nfci_df = pd.concat({"c": nfci_credit, "l": nfci_leverage}, axis=1).sort_index().ffill().dropna()
+        nfci_core_series = 0.5 * nfci_df["c"] + 0.5 * nfci_df["l"]
+    else:
+        nfci_core_series = nfci_fallback.dropna()
+    nfci_score = calc_percentile(nfci_core_series, reverse=True, years=5) if not nfci_core_series.empty else 50.0
+    nfci_latest = round(float(nfci_core_series.iloc[-1]), 3) if not nfci_core_series.empty else 0.0
+
+    # 5. DFII10 (Pillar B: 15%)
     dfii10_clean = dfii10.dropna()
     dfii10_score = calc_percentile(dfii10_clean, reverse=True, years=5)
     dfii10_latest = round(float(dfii10_clean.iloc[-1]), 2)
 
-    # 4. DXY (20%)
-    dxy_clean = dxy.dropna()
-    dxy_score = calc_percentile(dxy_clean, reverse=True, years=5)
-    dxy_latest = round(float(dxy_clean.iloc[-1]), 2)
+    # 6. Broad Trade-Weighted USD Index DTWEXBGS (Pillar B: 10%)
+    usd_series = dtwexbgs.dropna()
+    if usd_series.empty:
+        usd_series = fetch_yf_optional("DX-Y.NYB", start_date).dropna()
+    usd_score = calc_percentile(usd_series, reverse=True, years=5) if not usd_series.empty else 50.0
+    usd_latest = round(float(usd_series.iloc[-1]), 2) if not usd_series.empty else 0.0
+
+    # 7. Yield Curve Regime T10Y3M / T10Y2Y (Pillar B: 10%)
+    yc_series = t10y3m.dropna() if not t10y3m.dropna().empty else t10y2y.dropna()
+    if not yc_series.empty:
+        yc_latest = round(float(yc_series.iloc[-1]), 2)
+        yc_score = calc_percentile(yc_series, reverse=False, years=5)
+        # Penalize rapid bull-steepening right after inversion (classic recession onset warning)
+        if len(yc_series) >= 65 and float(yc_series.iloc[-65]) < -0.25 and yc_latest > 0.0:
+            yc_score = round(max(15.0, yc_score - 25.0), 1)
+    else:
+        yc_latest = 0.0
+        yc_score = 50.0
 
     dgs10_clean = dgs10.dropna()
     dgs10_latest = round(float(dgs10_clean.iloc[-1]), 2)
 
-    total_score = round(
-        liq_score * 0.35
-        + nfci_score * 0.25
-        + dfii10_score * 0.20
-        + dxy_score * 0.20,
-        1,
+    # Fuse raw inputs
+    hy_clean = hy_oas.dropna()
+    hy_oas_bps = round(float(hy_clean.iloc[-1]) * 100.0, 1) if not hy_clean.empty else None
+    hy_oas_20d_change_bps = (
+        round(float((hy_clean.iloc[-1] - hy_clean.iloc[-21]) * 100.0), 1)
+        if len(hy_clean) >= 21
+        else None
     )
 
-    if total_score >= 65:
-        status = "宽松"
-    elif total_score >= 35:
-        status = "中性"
-    else:
-        status = "紧缩"
+    vix_latest = round(float(vix.dropna().iloc[-1]), 2) if not vix.dropna().empty else None
+    move_latest = round(float(move.dropna().iloc[-1]), 1) if not move.dropna().empty else None
+    vix_ratio: float | None = None
+    vix_gt1_days = 0
+    if not vix.empty and not vix3m.empty:
+        vr_df = pd.concat({"vix": vix, "vix3m": vix3m}, axis=1).dropna()
+        if not vr_df.empty:
+            vr = vr_df["vix"] / vr_df["vix3m"]
+            vix_ratio = round(float(vr.iloc[-1]), 3)
+            for val in reversed(vr.tail(10).tolist()):
+                if val > 1.0:
+                    vix_gt1_days += 1
+                else:
+                    break
+
+    sahm_clean = sahm.dropna()
+    sahm_latest = round(float(sahm_clean.iloc[-1]), 2) if not sahm_clean.empty else None
+
+    v4 = calc_macro_pulse_v4(
+        pillar_scores={
+            "net_liquidity": liq_score,
+            "repo_plumbing": repo_score,
+            "g3_carry": g3_score,
+            "nfci_core": nfci_score,
+            "dfii10": dfii10_score,
+            "broad_usd": usd_score,
+            "yield_curve": yc_score,
+        },
+        fuse_inputs={
+            "hy_oas_bps": hy_oas_bps,
+            "hy_oas_20d_change_bps": hy_oas_20d_change_bps,
+            "ofr_fsi_credit": ofr_fsi_credit,
+            "vix_ratio": vix_ratio,
+            "vix_ratio_gt1_days": vix_gt1_days,
+            "sofr_iorb_bps": sofr_iorb_latest if not sofr_iorb_bps_series.empty else None,
+            "srf_billion": srf_billion,
+            "usdjpy_5d_pct": usdjpy_5d_pct,
+            "vix": vix_latest,
+        },
+        sahm_value=sahm_latest,
+    )
 
     macro_pulse = {
-        "score": total_score,
-        "status": status,
+        "score": v4["score"],
+        "base_score": v4["base_score"],
+        "fuse_penalty": v4["fuse_penalty"],
+        "status": v4["status"],
         "dgs10": dgs10_latest,
+        "pillars": v4["pillars"],
+        "active_fuses": v4["active_fuses"],
+        "sahm_tag": v4["sahm_tag"],
+        "tail_telemetry": {
+            "hy_oas_bps": hy_oas_bps,
+            "ofr_fsi_credit": ofr_fsi_credit,
+            "vix": vix_latest,
+            "vix_ratio": vix_ratio,
+            "move": move_latest,
+            "sofr_iorb_bps": sofr_iorb_latest,
+            "usdjpy_5d_pct": usdjpy_5d_pct,
+        },
         "indicators": [
             {
                 "id": "net_liquidity",
+                "pillar": "A",
                 "name": "美元净流动性 (13周冲量)",
-                "weight": 0.35,
+                "weight": 0.25,
                 "value": liq_mom_latest,
                 "unit": "%",
-                "subtitle": f"净流动性 ${liq_latest_trillion}T",
+                "subtitle": f"净流动性 ${liq_latest_trillion}T（ON RRP ${rrp_latest_b}B）",
                 "score": liq_score,
                 "plain_desc": "衡量市场上实际流转的美元现金（美联储总资产减去财政部存款与逆回购）近 3 个月的增减速度。",
                 "how_to_read": "数值为正且分位越高，说明「水龙头在放水」，对股市、黄金和比特币更友好。",
                 "sparkline": to_sparkline(net_liq_mom, points=30, decimals=2),
             },
             {
-                "id": "nfci",
-                "name": "芝加哥联储金融状况 (NFCI)",
-                "weight": 0.25,
+                "id": "repo_plumbing",
+                "pillar": "A",
+                "name": "美元隔夜现金管道 (SOFR-IORB)",
+                "weight": 0.10,
+                "value": sofr_iorb_latest,
+                "unit": " bps",
+                "subtitle": "已剔除月末毛刺 · 越低越顺畅",
+                "score": repo_score,
+                "plain_desc": "银行间隔夜借美元的真实成本与美联储准备金利率之差，专盯金融管道是否缺现金。",
+                "how_to_read": "平时在 0 附近；若非月末持续冲破 +20 bps，说明市场现金管道卡顿，会直接触发熔断扣分。",
+                "sparkline": to_sparkline(sofr_iorb_bps_series, points=30, decimals=1),
+            },
+            {
+                "id": "g3_carry",
+                "pillar": "A",
+                "name": "日元套息波动雷达 (USD/JPY)",
+                "weight": 0.10,
+                "value": usdjpy_latest,
+                "unit": "",
+                "subtitle": f"5日变动 {usdjpy_5d_pct:+.1f}%" if usdjpy_5d_pct is not None else "汇率波动越稳越友好",
+                "score": g3_score,
+                "plain_desc": "监测全球借便宜日元加杠杆的资金是否平稳，防范日元急涨引发跨市场平仓踩踏。",
+                "how_to_read": "汇率波动平稳说明套息盘稳定；若 5 日急跌超 4% 且 VIX 飙升，将触发套息踩踏熔断。",
+                "sparkline": to_sparkline(usdjpy_clean, points=30, decimals=2),
+            },
+            {
+                "id": "nfci_core",
+                "pillar": "B",
+                "name": "信用与杠杆核心条件 (NFCI 拆解)",
+                "weight": 0.20,
                 "value": nfci_latest,
                 "unit": "",
-                "subtitle": "越低越宽松 (5年反向分位)",
+                "subtitle": "Credit + Leverage 等权（已剔除 Risk 重复项）",
                 "score": nfci_score,
-                "plain_desc": "反映美国银行借钱、企业发债和金融市场的松紧程度，0 以下通常代表整体宽松。",
-                "how_to_read": "数值越低（越负），说明融资越顺畅、系统性金融风险越低，得分越高。",
-                "sparkline": to_sparkline(nfci_clean, points=30, decimals=3),
+                "plain_desc": "把芝加哥联储金融条件里与 VIX 重叠的波动噪声剔除后，专盯银行放贷和机构杠杆是否收紧。",
+                "how_to_read": "数值越低（越负）说明信用与杠杆环境越宽松；转正持续走高需防金融条件实质收紧。",
+                "sparkline": to_sparkline(nfci_core_series, points=30, decimals=3),
             },
             {
                 "id": "dfii10",
+                "pillar": "B",
                 "name": "10Y 美债实际利率 (DFII10)",
-                "weight": 0.20,
+                "weight": 0.15,
                 "value": dfii10_latest,
                 "unit": "%",
                 "subtitle": "越低越友好 (5年反向分位)",
@@ -412,22 +770,35 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
                 "sparkline": to_sparkline(dfii10_clean, points=30, decimals=2),
             },
             {
-                "id": "dxy",
-                "name": "美元指数 (DXY)",
-                "weight": 0.20,
-                "value": dxy_latest,
+                "id": "broad_usd",
+                "pillar": "B",
+                "name": "广义美元指数 (DTWEXBGS)",
+                "weight": 0.10,
+                "value": usd_latest,
                 "unit": "",
-                "subtitle": "越弱越利好非美/黄金",
-                "score": dxy_score,
-                "plain_desc": "衡量美元相对欧元、日元、英镑等一篮子主要货币的强弱程度。",
+                "subtitle": "美联储贸易加权 · 越弱越利好非美/黄金",
+                "score": usd_score,
+                "plain_desc": "美联储编制的广义贸易加权美元指数，覆盖发达与新兴市场货币，比传统 DXY 更贴近真实全球资金流。",
                 "how_to_read": "美元越强，全球资金越容易回流美国、压制港股/A股/黄金；美元走弱时非美资产更容易上涨。",
-                "sparkline": to_sparkline(dxy_clean, points=30, decimals=2),
+                "sparkline": to_sparkline(usd_series, points=30, decimals=2),
+            },
+            {
+                "id": "yield_curve",
+                "pillar": "B",
+                "name": "美债期限利差 (10Y-3M)",
+                "weight": 0.10,
+                "value": yc_latest,
+                "unit": "%",
+                "subtitle": "正值且平稳最健康 · 警惕深倒挂后急陡",
+                "score": yc_score,
+                "plain_desc": "长期美债利率减去短期利率，用来观察经济周期是否出现「发烧前兆」或倒挂解除后的衰退兑现。",
+                "how_to_read": "温和正值代表经济正常扩张；深度倒挂后突然快速翻正时，历史上往往对应衰退风险落地。",
+                "sparkline": to_sparkline(yc_series, points=30, decimals=2),
             },
         ],
     }
 
     return macro_pulse, dgs10_latest
-
 
 def build_world_bubble(start_date: str, dgs10_latest: float) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []

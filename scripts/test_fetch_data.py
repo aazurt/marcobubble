@@ -1,0 +1,169 @@
+import sys
+import types
+import unittest
+import pandas as pd
+
+for _mod in ("yfinance", "fredapi"):
+    try:
+        __import__(_mod)
+    except ImportError:
+        m = types.ModuleType(_mod)
+        if _mod == "fredapi":
+            m.Fred = object
+        sys.modules[_mod] = m
+
+import fetch_data
+
+
+class TestMacroPulseV4(unittest.TestCase):
+    def test_filter_month_end_spikes_removes_month_end_window(self):
+        # 2026-10-30 is Friday (last business day of Oct), 2026-10-29 is -1 bday, 2026-11-02 is +1 bday
+        dates = pd.to_datetime([
+            "2026-10-27",
+            "2026-10-28",
+            "2026-10-29",
+            "2026-10-30",
+            "2026-11-02",
+            "2026-11-03",
+        ])
+        s = pd.Series([2.0, 3.0, 25.0, 32.0, 18.0, 4.0], index=dates)
+        filtered = fetch_data.filter_month_end_spikes(s)
+        # Mid-month points stay, month-end ±1 business day window is filtered out
+        self.assertIn(pd.Timestamp("2026-10-27"), filtered.index)
+        self.assertIn(pd.Timestamp("2026-10-28"), filtered.index)
+        self.assertIn(pd.Timestamp("2026-11-03"), filtered.index)
+        self.assertNotIn(pd.Timestamp("2026-10-30"), filtered.index)
+        self.assertLessEqual(float(filtered.max()), 5.0)
+
+    def test_calc_macro_pulse_v4_orthogonal_weights_and_no_fuse(self):
+        res = fetch_data.calc_macro_pulse_v4(
+            pillar_scores={
+                "net_liquidity": 80.0,   # 25% -> 20.0
+                "repo_plumbing": 60.0,   # 10% -> 6.0
+                "g3_carry": 50.0,        # 10% -> 5.0
+                "nfci_core": 70.0,       # 20% -> 14.0
+                "dfii10": 60.0,          # 15% -> 9.0
+                "broad_usd": 40.0,       # 10% -> 4.0
+                "yield_curve": 50.0,     # 10% -> 5.0
+            },
+            fuse_inputs={
+                "hy_oas_bps": 320.0,
+                "hy_oas_20d_change_bps": 15.0,
+                "ofr_fsi_credit": -0.4,
+                "vix_ratio": 0.88,
+                "vix_ratio_gt1_days": 0,
+                "sofr_iorb_bps": 3.0,
+                "srf_billion": 0.0,
+                "usdjpy_5d_pct": -0.8,
+                "vix": 15.0,
+            },
+            sahm_value=0.20,
+        )
+        self.assertAlmostEqual(res["base_score"], 63.0, places=1)
+        self.assertEqual(res["fuse_penalty"], 0.0)
+        self.assertAlmostEqual(res["score"], 63.0, places=1)
+        self.assertEqual(res["active_fuses"], [])
+        self.assertEqual(res["status"], "中性")
+        self.assertFalse(res["sahm_tag"]["triggered"])
+
+    def test_calc_macro_pulse_v4_sahm_does_not_change_main_score(self):
+        base_kwargs = dict(
+            pillar_scores={
+                "net_liquidity": 70.0,
+                "repo_plumbing": 70.0,
+                "g3_carry": 70.0,
+                "nfci_core": 70.0,
+                "dfii10": 70.0,
+                "broad_usd": 70.0,
+                "yield_curve": 70.0,
+            },
+            fuse_inputs={
+                "hy_oas_bps": 300.0,
+                "hy_oas_20d_change_bps": 0.0,
+                "ofr_fsi_credit": -0.5,
+                "vix_ratio": 0.85,
+                "vix_ratio_gt1_days": 0,
+                "sofr_iorb_bps": 2.0,
+                "srf_billion": 0.0,
+                "usdjpy_5d_pct": 0.5,
+                "vix": 14.0,
+            },
+        )
+        r_low = fetch_data.calc_macro_pulse_v4(**base_kwargs, sahm_value=0.10)
+        r_high = fetch_data.calc_macro_pulse_v4(**base_kwargs, sahm_value=0.57)
+        self.assertEqual(r_low["score"], r_high["score"])
+        self.assertTrue(r_high["sahm_tag"]["triggered"])
+
+    def test_calc_macro_pulse_v4_single_fuse_and_cap_35(self):
+        # Single repo freeze fuse
+        r_repo = fetch_data.calc_macro_pulse_v4(
+            pillar_scores={k: 60.0 for k in (
+                "net_liquidity", "repo_plumbing", "g3_carry",
+                "nfci_core", "dfii10", "broad_usd", "yield_curve"
+            )},
+            fuse_inputs={
+                "hy_oas_bps": 300.0,
+                "hy_oas_20d_change_bps": 10.0,
+                "ofr_fsi_credit": 0.0,
+                "vix_ratio": 0.90,
+                "vix_ratio_gt1_days": 0,
+                "sofr_iorb_bps": 32.0,
+                "srf_billion": 50.0,
+                "usdjpy_5d_pct": 0.0,
+                "vix": 16.0,
+            },
+            sahm_value=0.20,
+        )
+        self.assertEqual(len(r_repo["active_fuses"]), 1)
+        self.assertEqual(r_repo["active_fuses"][0]["id"], "repo_freeze")
+        self.assertEqual(r_repo["fuse_penalty"], -10.0)
+        self.assertAlmostEqual(r_repo["score"], 50.0, places=1)
+
+        # All 4 fuses triggered simultaneously -> capped at -35, and floor at 0
+        r_all = fetch_data.calc_macro_pulse_v4(
+            pillar_scores={k: 30.0 for k in (
+                "net_liquidity", "repo_plumbing", "g3_carry",
+                "nfci_core", "dfii10", "broad_usd", "yield_curve"
+            )},
+            fuse_inputs={
+                "hy_oas_bps": 580.0,
+                "hy_oas_20d_change_bps": 130.0,
+                "ofr_fsi_credit": 2.2,
+                "vix_ratio": 1.22,
+                "vix_ratio_gt1_days": 3,
+                "sofr_iorb_bps": 35.0,
+                "srf_billion": 60.0,
+                "usdjpy_5d_pct": -5.2,
+                "vix": 34.0,
+            },
+            sahm_value=0.60,
+        )
+        self.assertEqual(len(r_all["active_fuses"]), 4)
+        self.assertEqual(r_all["fuse_penalty"], -35.0)
+        self.assertEqual(r_all["score"], 0.0)
+        self.assertEqual(r_all["status"], "紧缩")
+
+    def test_vol_inversion_filters_single_day_flash_crash(self):
+        r_1day = fetch_data.calc_macro_pulse_v4(
+            pillar_scores={k: 60.0 for k in (
+                "net_liquidity", "repo_plumbing", "g3_carry",
+                "nfci_core", "dfii10", "broad_usd", "yield_curve"
+            )},
+            fuse_inputs={
+                "hy_oas_bps": 300.0,
+                "hy_oas_20d_change_bps": 0.0,
+                "ofr_fsi_credit": 0.0,
+                "vix_ratio": 1.05,
+                "vix_ratio_gt1_days": 1,
+                "sofr_iorb_bps": 2.0,
+                "srf_billion": 0.0,
+                "usdjpy_5d_pct": 0.0,
+                "vix": 22.0,
+            },
+            sahm_value=0.10,
+        )
+        self.assertEqual(r_1day["active_fuses"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

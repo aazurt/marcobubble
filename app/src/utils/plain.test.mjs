@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildVerdict, fuseAlertPlain, indicatorPlain } from './plain.js';
+
+test('indicatorPlain supports all v4 macro indicators', () => {
+  for (const id of ['net_liquidity', 'repo_plumbing', 'g3_carry', 'nfci_core', 'dfii10', 'broad_usd', 'yield_curve']) {
+    const res = indicatorPlain({ id, score: 72 });
+    assert.ok(res.name && res.name.length > 0, `missing plain name for ${id}`);
+    assert.equal(res.effect, '对市场有利');
+  }
+});
+
+test('fuseAlertPlain formats active tail fuse into plain-language alert', () => {
+  const res = fuseAlertPlain({
+    id: 'repo_freeze',
+    title: '美元现金管道卡顿',
+    penalty: -10,
+    plain_desc: '银行间隔夜拆借美元利率冲破常规水位',
+    evidence: ['SOFR-IORB +32.0 bps']
+  });
+  assert.equal(res.id, 'repo_freeze');
+  assert.equal(res.penalty, -10);
+  assert.match(res.headline, /现金管道|卡顿/);
+});
+
+test('buildVerdict surfaces active fuses and upgrades headline when fuse trips', () => {
+  const verdict = buildVerdict({
+    macro_pulse: {
+      score: 48,
+      base_score: 58,
+      fuse_penalty: -10,
+      active_fuses: [
+        {
+          id: 'repo_freeze',
+          title: '美元现金管道卡顿',
+          penalty: -10,
+          plain_desc: '银行间隔夜拆借美元利率冲破常规水位',
+          evidence: ['SOFR-IORB +32.0 bps']
+        }
+      ]
+    },
+    world_bubble: []
+  });
+  assert.equal(verdict.fuses.length, 1);
+  assert.match(verdict.headline, /熔断|警报|防守/);
+});

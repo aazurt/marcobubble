@@ -29,10 +29,37 @@ export function moneyTemp(score) {
 
 const INDICATOR_PLAIN = {
   net_liquidity: { name: '美联储放水', words: ['在抽水', '不多不少', '在放水'] },
+  repo_plumbing: { name: '银行现金管道', words: ['偏紧', '顺畅', '很顺畅'] },
+  g3_carry: { name: '日元套息稳不稳', words: ['波动大', '一般', '很平稳'] },
   nfci: { name: '借钱难不难', words: ['难借', '一般', '好借'] },
+  nfci_core: { name: '信用与杠杆', words: ['在收紧', '一般', '偏宽松'] },
   dfii10: { name: '利率高不高', words: ['偏高', '中等', '偏低'] },
-  dxy: { name: '美元强不强', words: ['偏强', '中等', '偏弱'] }
+  dxy: { name: '美元强不强', words: ['偏强', '中等', '偏弱'] },
+  broad_usd: { name: '广义美元强弱', words: ['偏强', '中等', '偏弱'] },
+  yield_curve: { name: '长短期利差', words: ['警戒', '一般', '健康'] }
 };
+
+const FUSE_HEADLINES = {
+  credit_stress: '警报：企业借钱变贵，信用风险亮红灯',
+  vol_inversion: '警报：市场短期恐慌倒挂，波动正在放大',
+  repo_freeze: '警报：银行间隔夜美元现金管道出现卡顿',
+  jpy_carry_unwind: '警报：日元急涨叠加恐慌，防跨市场踩踏'
+};
+
+export function fuseAlertPlain(fuse) {
+  if (!fuse) return null;
+  const penalty = Number(fuse.penalty ?? 0);
+  const id = fuse.id || 'unknown';
+  return {
+    id,
+    title: fuse.title || '尾部风险熔断',
+    headline: FUSE_HEADLINES[id] || fuse.title || '警报：宏观尾部风险触发熔断',
+    penalty,
+    penaltyLabel: `${penalty} 分`,
+    plainDesc: fuse.plain_desc || '',
+    evidence: Array.isArray(fuse.evidence) ? fuse.evidence : []
+  };
+}
 
 export function indicatorPlain(item) {
   const score = Number(item?.score ?? 50);
@@ -210,7 +237,10 @@ export function evaluateCrossSignals(data) {
   return evaluateCrossSignalsFull(data).triggered;
 }
 
-function buildHeadline(score, hasHot, hasCheap, topHotResonance) {
+function buildHeadline(score, hasHot, hasCheap, topHotResonance, fuses = []) {
+  if (Array.isArray(fuses) && fuses.length > 0) {
+    return '宏观警报拉响，先防守降仓';
+  }
   if (topHotResonance) {
     if (topHotResonance.id === 'stagflation') return '油价利率双冲，先防守别追高';
     if (topHotResonance.id === 'energy_shock') return '能源涨太猛，小心通胀反复';
@@ -237,6 +267,10 @@ export function buildVerdict(data) {
   const cheap = assets.filter((a) => Number(a.bubble_score) <= 25).map((a) => a.name);
   const triggered = evaluateCrossSignals(data);
   const topHotResonance = triggered.find((s) => s.tone === 'hot') || null;
+  const rawFuses = Array.isArray(data?.macro_pulse?.active_fuses)
+    ? data.macro_pulse.active_fuses
+    : [];
+  const fuses = rawFuses.map(fuseAlertPlain).filter(Boolean);
 
   let price = toned('都正常', 'ok');
   if (hot.length && cheap.length) price = toned('有贵有便宜', 'warm');
@@ -244,11 +278,13 @@ export function buildVerdict(data) {
   else if (cheap.length) price = toned(`${cheap.length}个便宜`, 'cold');
 
   return {
-    headline: buildHeadline(score, hot.length > 0, cheap.length > 0, topHotResonance),
+    headline: buildHeadline(score, hot.length > 0, cheap.length > 0, topHotResonance, fuses),
     money: moneyTemp(score),
     price,
     hot,
-    cheap
+    cheap,
+    fuses,
+    fusePenalty: Number(data?.macro_pulse?.fuse_penalty ?? 0)
   };
 }
 

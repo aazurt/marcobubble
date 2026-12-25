@@ -1706,3 +1706,78 @@ button {
   color: #e2e8f0;
   line-height: 1.45;
 }
+
+/* v4.0 Macro Tail Fuse Alerts */
+.fuse-alert-card {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.14), rgba(15, 23, 42, 0.92));
+}
+.fuse-penalty-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.28);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  white-space: nowrap;
+}
+.fuse-alert-headline {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fee2e2;
+  text-align: left;
+}
+.fuse-detail-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid rgba(239, 68, 68, 0.22);
+  padding-top: 10px;
+}
+.fuse-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fuse-detail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #f8fafc;
+}
+.fuse-detail-desc {
+  margin: 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.5;
+}
+.macro-fuse-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  text-align: left;
+}
+.macro-fuse-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fca5a5;
+  margin-bottom: 6px;
+}
+.macro-fuse-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #fee2e2;
+  margin-top: 4px;
+}
+.sahm-card {
+  margin-top: 12px;
+}
