@@ -4,8 +4,10 @@ import TempBar from './TempBar';
 import { assetTemp, buildVerdict, evaluateCrossSignalsFull } from '../utils/plain';
 import { getMacroReportBoard } from '../utils/macroCalendar';
 import {
+  evaluateBoundedDca,
   evaluateCustomAlerts,
   evaluateDefenseCushion,
+  evaluateMonthlyBrake,
   evaluatePortfolioHealth,
   evaluateRebalancePlan,
   loadPortfolio,
@@ -46,6 +48,16 @@ export default function HomeTab({
     lastRebalanceDate: portfolioPlan.lastRebalanceDate
   });
   const defenseCushion = evaluateDefenseCushion(data?.cross_ratios?.stock_bond_corr);
+  const coreAvgBubble = assets.length > 0
+    ? assets.reduce((s, a) => s + Number(a.bubble_score ?? 50), 0) / assets.length
+    : 50;
+  const boundedDca = portfolioPlan.monthlyContribution > 0
+    ? evaluateBoundedDca(coreAvgBubble, {
+        monthlyContribution: portfolioPlan.monthlyContribution,
+        bulletPoolPct: portfolioPlan.bulletPoolPct || 0
+      })
+    : null;
+  const monthlyBrake = evaluateMonthlyBrake(assets, data?.macro_pulse?.score);
   const customHits = evaluateCustomAlerts(assets);
 
   return (
@@ -387,6 +399,22 @@ export default function HomeTab({
                   </div>
                 )}
                 <div className="rebalance-disclaimer">{rebalancePlan.disclaimer}</div>
+              </div>
+            )}
+            {boundedDca && (
+              <div className="rebalance-box">
+                <div className="rebalance-head">{boundedDca.headline}</div>
+                <div className="rebalance-cashflow">
+                  参考投入 {boundedDca.investAmount}
+                  {boundedDca.toBulletPool > 0 ? ` · 存子弹池 ${boundedDca.toBulletPool}` : ''}
+                  {boundedDca.fromBulletPool > 0 ? ` · 动用子弹 ${boundedDca.fromBulletPool}` : ''}
+                </div>
+              </div>
+            )}
+            {monthlyBrake && monthlyBrake.level !== 'green' && (
+              <div className={`defense-cushion-box tone-${monthlyBrake.tone}`}>
+                <strong>{monthlyBrake.label}：</strong>
+                {monthlyBrake.headline}
               </div>
             )}
             {defenseCushion && (

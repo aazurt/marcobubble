@@ -97,6 +97,9 @@ function BacktestPanel({ backtest }) {
           )}
         </div>
       </div>
+      <div className="backtest-last" style={{ marginTop: 6, opacity: 0.8 }}>
+        提示：5 年历史样本仅作直观参考，不用于参数寻优，不构成投资建议。
+      </div>
     </div>
   );
 }

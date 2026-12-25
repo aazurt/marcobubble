@@ -910,6 +910,25 @@ def build_macro_pulse(fred: Fred, start_date: str) -> tuple[dict[str, Any], floa
 
     return macro_pulse, dgs10_latest
 
+def calc_monthly_10m_sma(close: pd.Series) -> dict[str, Any] | None:
+    """Compute monthly close vs 10-month SMA with a 2% buffer (0.98 * 10M SMA) for low-frequency trend brake."""
+    if close is None or close.empty:
+        return None
+    s = close.dropna().sort_index()
+    monthly = s.resample("ME").last().dropna()
+    if len(monthly) < 10:
+        return None
+    sma10 = float(monthly.tail(10).mean())
+    m_close = float(monthly.iloc[-1])
+    buffer_line = sma10 * 0.98
+    return {
+        "monthly_close": round(m_close, 2),
+        "sma10m": round(sma10, 2),
+        "buffer_line": round(buffer_line, 2),
+        "below_buffer": m_close < buffer_line,
+    }
+
+
 def build_world_bubble(start_date: str, dgs10_latest: float, return_prices: bool = False):
     results: list[dict[str, Any]] = []
     price_map: dict[str, pd.Series] = {}
@@ -984,6 +1003,7 @@ def build_world_bubble(start_date: str, dgs10_latest: float, return_prices: bool
                 ),
                 "sparkline": to_sparkline(close, points=30, decimals=2),
                 "backtest": calc_asset_backtest(close, dev_series),
+                "sma10m": calc_monthly_10m_sma(close),
             }
         )
 

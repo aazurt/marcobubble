@@ -172,11 +172,12 @@ const PORTFOLIO_PLAN_STORAGE_KEY = 'macrobubble_portfolio_plan_v1';
 export function loadPortfolioPlan() {
   try {
     const raw = localStorage.getItem(PORTFOLIO_PLAN_STORAGE_KEY);
-    if (!raw) return { targetAlloc: {}, monthlyContribution: 0, lastRebalanceDate: '' };
+    if (!raw) return { targetAlloc: {}, monthlyContribution: 0, bulletPoolPct: 0, lastRebalanceDate: '' };
     const parsed = JSON.parse(raw);
     return {
       targetAlloc: parsed?.targetAlloc && typeof parsed.targetAlloc === 'object' ? parsed.targetAlloc : {},
       monthlyContribution: Math.max(0, Number(parsed?.monthlyContribution || 0)),
+      bulletPoolPct: Math.max(0, Math.min(100, Number(parsed?.bulletPoolPct || 0))),
       lastRebalanceDate: typeof parsed?.lastRebalanceDate === 'string' ? parsed.lastRebalanceDate : ''
     };
   } catch {
@@ -339,5 +340,112 @@ export function evaluateDefenseCushion(stockBondCorr) {
     tone: 'ok',
     headline: '股债对冲偏钝化：防御垫以短债/货基为主更稳妥',
     detail: `126日股债相关性 ${corr >= 0 ? '+' : ''}${corr.toFixed(2)}，处于中性过渡区，防御垫宜优先流动性好的短债或货币基金。`
+  };
+}
+
+export function evaluateBoundedDca(worldBubbleScore, options = {}) {
+  const score = Number(worldBubbleScore ?? 50);
+  const monthlyContribution = Math.max(0, Number(options.monthlyContribution || 0));
+  const bulletPoolPct = Math.max(0, Number(options.bulletPoolPct || 0));
+  const bulletCapPct = Math.max(5, Number(options.bulletCapPct || 20));
+
+  let rawMultiplier = 1.0;
+  let zone = '合理区';
+  if (score <= 25) {
+    rawMultiplier = 1.4;
+    zone = '便宜区';
+  } else if (score <= 40) {
+    rawMultiplier = 1.2;
+    zone = '偏便宜';
+  } else if (score <= 70) {
+    rawMultiplier = 1.0;
+    zone = '合理区';
+  } else if (score <= 85) {
+    rawMultiplier = 0.8;
+    zone = '偏贵区';
+  } else {
+    rawMultiplier = 0.7;
+    zone = '泡沫区';
+  }
+
+  let multiplier = rawMultiplier;
+  let cappedAtLimit = false;
+  if (rawMultiplier < 1.0 && bulletPoolPct >= bulletCapPct) {
+    multiplier = 1.0;
+    cappedAtLimit = true;
+  }
+
+  const investAmount = Math.round(monthlyContribution * multiplier);
+  const toBulletPool =
+    multiplier < 1.0 ? Math.max(0, monthlyContribution - investAmount) : 0;
+  const fromBulletPool =
+    multiplier > 1.0 ? Math.max(0, investAmount - monthlyContribution) : 0;
+
+  let headline = `本月定投系数 ${multiplier.toFixed(1)}x（${zone}）`;
+  if (cappedAtLimit) {
+    headline = `备用子弹池已达 ${bulletCapPct}% 上限，防踏空自动恢复 1.0x 定投`;
+  } else if (multiplier > 1.0) {
+    headline = `${zone}：本月定投可按 ${multiplier.toFixed(1)}x 执行（动用部分备用子弹）`;
+  } else if (multiplier < 1.0) {
+    headline = `${zone}：本月定投缩至 ${multiplier.toFixed(1)}x，余下存入备用子弹池`;
+  }
+
+  return {
+    multiplier,
+    zone,
+    cappedAtLimit,
+    investAmount,
+    toBulletPool,
+    fromBulletPool,
+    headline
+  };
+}
+
+export function evaluateMonthlyBrake(worldBubble = [], macroScore = 50) {
+  const list = Array.isArray(worldBubble) ? worldBubble : [];
+  const core = list.filter((a) => ['美股', 'A股', '港股', '日股'].includes(a.category) || a.symbol === 'SPY');
+  const pool = core.length > 0 ? core : list;
+  if (pool.length === 0) return null;
+
+  const macro = Number(macroScore ?? 50);
+  const redAssets = pool.filter((a) => a.sma10m?.below_buffer && macro < 35);
+  if (redAssets.length > 0) {
+    return {
+      level: 'red',
+      tone: 'hot',
+      label: '红灯刹车',
+      headline: `月末 10 月均线红灯：${redAssets.map((a) => a.name).slice(0, 2).join('、')} 跌破生命线且宏观偏紧`,
+      note: '按月末收盘纪律可评估再降 5%–10% 风险敞口转入防御垫（仅月末收盘判定，盘中不频繁操作）。'
+    };
+  }
+
+  const orangeAssets = pool.filter((a) => Number(a.bubble_score ?? 50) > 75 && a.sma10m?.below_buffer);
+  if (orangeAssets.length > 0) {
+    return {
+      level: 'orange',
+      tone: 'warm',
+      label: '橙灯止盈',
+      headline: `月末 10 月均线橙灯：${orangeAssets.map((a) => a.name).slice(0, 2).join('、')} 偏贵且跌破 10 月线缓冲`,
+      note: '按纪律可将超配利润减回基准权重，仅每月最后一个交易日收盘判定。'
+    };
+  }
+
+  const yellowAssets = pool.filter((a) => Number(a.bubble_score ?? 50) > 80 && !a.sma10m?.below_buffer);
+  if (yellowAssets.length > 0) {
+    return {
+      level: 'yellow',
+      tone: 'warm',
+      label: '黄灯观察',
+      headline: `10 月均线黄灯：${yellowAssets.map((a) => a.name).slice(0, 2).join('、')} 偏贵但趋势仍在生命线上`,
+      note: '不必急着空仓下车，继续持有并配合 5/25 再平衡与 0.7x 定投缩量。'
+    };
+  }
+
+  return {
+    level: 'green',
+    tone: 'cold',
+    label: '绿灯巡航',
+    headline: '月末 10 月均线刹车未触发，按原定投纪律持有即可',
+    note: '仅每月最后一个交易日收盘判定，避免日常噪音反复交易。'
   };
 }

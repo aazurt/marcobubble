@@ -268,5 +268,16 @@ class TestCrackGscpiGprV4(unittest.TestCase):
         self.assertEqual(out["gpr"]["dominant"], "threat")
 
 
+
+class TestMonthlySma10V4(unittest.TestCase):
+    def test_calc_monthly_10m_sma_detects_below_2pct_buffer(self):
+        idx = pd.date_range("2025-01-31", periods=14, freq="ME")
+        # 13 months around 100, then last month drops to 92 -> below 0.98 * sma10m
+        s = pd.Series([100.0] * 13 + [92.0], index=idx)
+        res = fetch_data.calc_monthly_10m_sma(s)
+        self.assertTrue(res["below_buffer"])
+        self.assertLess(res["monthly_close"], res["buffer_line"])
+
+
 if __name__ == "__main__":
     unittest.main()

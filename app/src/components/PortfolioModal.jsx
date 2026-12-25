@@ -13,6 +13,7 @@ export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged
   const [alloc, setAlloc] = useState({});
   const [targetAlloc, setTargetAlloc] = useState({});
   const [monthlyContribution, setMonthlyContribution] = useState('');
+  const [bulletPoolPct, setBulletPoolPct] = useState('');
   const [lastRebalanceDate, setLastRebalanceDate] = useState('');
   const [alerts, setAlerts] = useState([]);
   const [newSymbol, setNewSymbol] = useState('SPY');
@@ -25,6 +26,7 @@ export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged
       const plan = loadPortfolioPlan();
       setTargetAlloc(plan.targetAlloc || {});
       setMonthlyContribution(plan.monthlyContribution ? String(plan.monthlyContribution) : '');
+      setBulletPoolPct(plan.bulletPoolPct ? String(plan.bulletPoolPct) : '');
       setLastRebalanceDate(plan.lastRebalanceDate || '');
       setAlerts(loadCustomAlerts());
       if (assets.length > 0) {
@@ -55,6 +57,7 @@ export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged
     savePortfolioPlan({
       targetAlloc,
       monthlyContribution: Math.max(0, Number(monthlyContribution) || 0),
+      bulletPoolPct: Math.max(0, Math.min(100, Number(bulletPoolPct) || 0)),
       lastRebalanceDate: lastRebalanceDate || ''
     });
     saveCustomAlerts(alerts);
@@ -159,6 +162,22 @@ export default function PortfolioModal({ isOpen, onClose, assets = [], onChanged
                 value={monthlyContribution}
                 onChange={(e) => setMonthlyContribution(e.target.value)}
               />
+            </div>
+            <div className="portfolio-input-row">
+              <span>当前备用子弹池占比（上限 20%）</span>
+              <div className="portfolio-num-wrap">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  inputMode="numeric"
+                  className="portfolio-num-input"
+                  placeholder="0"
+                  value={bulletPoolPct}
+                  onChange={(e) => setBulletPoolPct(e.target.value)}
+                />
+                <span>%</span>
+              </div>
             </div>
             <div className="portfolio-input-row">
               <span>上次再平衡日期（90天冷静期）</span>
