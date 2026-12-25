@@ -279,5 +279,18 @@ class TestMonthlySma10V4(unittest.TestCase):
         self.assertLess(res["monthly_close"], res["buffer_line"])
 
 
+
+class TestDataProfilesV4(unittest.TestCase):
+    def test_commercial_mode_blocks_restricted_fred_and_maps_etf_proxies(self):
+        import data_profiles as dp
+        self.assertTrue(dp.is_fred_allowed("BAMLH0A0HYM2", mode="personal"))
+        self.assertFalse(dp.is_fred_allowed("BAMLH0A0HYM2", mode="commercial"))
+        self.assertTrue(dp.is_fred_allowed("DTWEXBGS", mode="commercial"))
+        self.assertEqual(dp.resolve_symbol("CL=F", mode="personal"), "CL=F")
+        self.assertEqual(dp.resolve_symbol("CL=F", mode="commercial"), "USO")
+        self.assertEqual(dp.resolve_symbol("3033.HK", mode="commercial"), "KWEB")
+        self.assertEqual(dp.resolve_symbol("ZN=F", mode="commercial"), "IEF")
+
+
 if __name__ == "__main__":
     unittest.main()

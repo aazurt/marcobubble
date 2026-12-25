@@ -22,6 +22,7 @@ import yfinance as yf
 from fredapi import Fred
 
 from crypto_utils import write_payload_envelope
+from data_profiles import get_data_mode, is_fred_allowed, resolve_symbol
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ENC_OUTPUT_PATH = ROOT_DIR / "docs" / "dashboard_data.enc"
@@ -328,6 +329,9 @@ MACRO_V4_WEIGHTS: dict[str, float] = {
 
 
 def fetch_fred_optional(fred: Fred, series_id: str, start_date: str) -> pd.Series:
+    if not is_fred_allowed(series_id):
+        print(f"INFO: FRED series {series_id} skipped in commercial mode.")
+        return pd.Series(dtype="float64")
     try:
         return fetch_fred_series(fred, series_id, start_date)
     except Exception as exc:
@@ -935,9 +939,10 @@ def build_world_bubble(start_date: str, dgs10_latest: float, return_prices: bool
 
     for asset in ASSETS:
         symbol = asset["symbol"]
-        print(f"Fetching asset {symbol} ({asset['name']})...")
-        ticker = yf.Ticker(symbol)
-        close = fetch_yf_close(symbol, start_date)
+        fetch_sym = resolve_symbol(symbol)
+        print(f"Fetching asset {symbol} -> {fetch_sym} ({asset['name']})...")
+        ticker = yf.Ticker(fetch_sym)
+        close = fetch_yf_close(fetch_sym, start_date)
         price_map[symbol] = close
 
         price = round(float(close.iloc[-1]), 2)
@@ -1632,7 +1637,8 @@ def main() -> None:
     updated_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
     payload = {
         "updated_at": updated_at,
-        "version": "3.0",
+        "version": "4.0",
+        "data_mode": get_data_mode(),
         "summary": summary,
         "regions": regions,
         "macro_pulse": macro_pulse,
