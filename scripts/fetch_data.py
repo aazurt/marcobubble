@@ -1216,6 +1216,87 @@ def build_cross_signals(
 
 
 
+def format_eia_inventory_snapshot(
+    kind: str,
+    latest_val: float,
+    prev_val: float,
+    period: str,
+) -> dict[str, Any]:
+    """Deterministic 0-Token Chinese summary for weekly EIA crude oil or natural gas inventory."""
+    diff = latest_val - prev_val
+    if kind == "crude":
+        # EIA weekly crude stocks are in thousand barrels -> convert diff to 万桶 (10k barrels)
+        diff_wan = round(diff / 10.0, 1)
+        sign = "+" if diff_wan >= 0 else ""
+        takeaway = (
+            "原油库存超预期去库，供给偏紧利多油价，需留意通胀传导。"
+            if diff_wan < -150
+            else (
+                "原油库存明显累库，需求偏弱或供给充裕，压制油价与通胀预期。"
+                if diff_wan > 150
+                else "原油库存变动温和，对油价短线影响中性。"
+            )
+        )
+        return {
+            "headline": f"美国 EIA 原油库存 {sign}{diff_wan:.1f} 万桶（{period}）",
+            "takeaway": takeaway,
+            "detail": f"最新一期美国商业原油库存较前周变化 {sign}{diff_wan:.1f} 万桶。",
+            "facts": [
+                {"label": "周度变动", "value": f"{sign}{diff_wan:.1f}万桶"},
+                {"label": "最新库存", "value": f"{round(latest_val / 1000.0, 1)}百万桶"},
+            ],
+            "source": "美国能源信息署 EIA",
+        }
+    diff_bcf = round(diff, 1)
+    sign = "+" if diff_bcf >= 0 else ""
+    return {
+        "headline": f"美国 EIA 天然气库存 {sign}{diff_bcf:.1f} Bcf（{period}）",
+        "takeaway": "天然气库存大幅下降通常推升欧美气价，累库则缓解能源压力。",
+        "detail": f"最新一期美国工作天然气库存较前周变化 {sign}{diff_bcf:.1f} Bcf。",
+        "facts": [
+            {"label": "周度变动", "value": f"{sign}{diff_bcf:.1f} Bcf"},
+            {"label": "最新库存", "value": f"{round(latest_val, 0):.0f} Bcf"},
+        ],
+        "source": "美国能源信息署 EIA",
+    }
+
+
+def fetch_eia_inventory_snapshots(api_key: str | None = None, timeout: int = 12) -> dict[str, Any]:
+    """Best-effort 0-Token EIA API v2 weekly crude & natgas inventory snapshots (no-op if key absent)."""
+    key = (api_key if api_key is not None else os.environ.get("EIA_API_KEY", "")).strip()
+    if not key:
+        return {}
+    import json as _json
+    out: dict[str, Any] = {}
+    endpoints = [
+        (
+            "eia_crude",
+            "crude",
+            f"https://api.eia.gov/v2/petroleum/stoc/wstk/data/?api_key={key}&frequency=weekly&data[0]=value&facets[series][]=WCESTUS1&sort[0][column]=period&sort[0][direction]=desc&length=2",
+        ),
+        (
+            "eia_natgas",
+            "natgas",
+            f"https://api.eia.gov/v2/natural-gas/stor/wkly/data/?api_key={key}&frequency=weekly&data[0]=value&facets[series][]=NW2_EPG0_SWO_R48_BCF&sort[0][column]=period&sort[0][direction]=desc&length=2",
+        ),
+    ]
+    for snap_key, kind, url in endpoints:
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0 (compatible; MacroBubble/4.0)"}
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = _json.loads(resp.read().decode("utf-8", errors="replace"))
+            rows = (body.get("response") or {}).get("data") or []
+            if len(rows) >= 2:
+                v0 = float(rows[0]["value"])
+                v1 = float(rows[1]["value"])
+                out[snap_key] = format_eia_inventory_snapshot(kind, v0, v1, str(rows[0].get("period", "")))
+        except Exception as exc:
+            print(f"WARN: EIA {snap_key} skipped: {exc}")
+    return out
+
+
 def fetch_report_snapshots(fred: Fred) -> dict[str, Any]:
     """Best-effort official FRED snapshots for US NFP, CPI, Core PCE, and Retail Sales."""
     snapshots: dict[str, Any] = {}
@@ -1282,6 +1363,7 @@ def fetch_report_snapshots(fred: Fred) -> dict[str, Any]:
     except Exception as exc:
         print(f"Warning: RSAFS snapshot skipped: {exc}")
 
+    snapshots.update(fetch_eia_inventory_snapshots())
     return snapshots
 
 

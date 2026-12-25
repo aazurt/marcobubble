@@ -1247,5 +1247,21 @@ class TestHeadlineMigration(unittest.TestCase):
         self.assertIsNone(payload, "with headlines present, unchanged candidates exit early")
 
 
+
+class TestGroqStageRoutingV4(unittest.TestCase):
+    def test_stage1_prefers_gpt_oss_20b_and_stage2_prefers_120b(self):
+        s1_models = fn.select_groq_stage_models("select", "openai/gpt-oss-120b", True)
+        self.assertEqual(s1_models[0], "openai/gpt-oss-20b")
+        h_models = fn.select_groq_stage_models("headlines", "openai/gpt-oss-120b", True)
+        self.assertEqual(h_models[0], "openai/gpt-oss-20b")
+        s2_models = fn.select_groq_stage_models("explain", "openai/gpt-oss-120b", True)
+        self.assertEqual(s2_models[0], "openai/gpt-oss-120b")
+
+    def test_v4_official_and_maritime_feeds_registered(self):
+        feed_names = {f[0] for f in fn.RSS_FEEDS}
+        for required in ("bis_fsi_publs", "bis_cbspeeches", "nyfed_lse", "stlouisfed_blog", "maritime_exec", "splash247"):
+            self.assertIn(required, feed_names)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -121,6 +121,54 @@ RSS_FEEDS: list[tuple[str, str, str, int, int, int]] = [
         96,
         2,
     ),
+    (
+        "bis_fsi_publs",
+        "BIS",
+        "https://www.bis.org/doclist/bis_fsi_publs.rss",
+        6,
+        168,
+        2,
+    ),
+    (
+        "bis_cbspeeches",
+        "BIS",
+        "https://www.bis.org/doclist/cbspeeches.rss",
+        8,
+        120,
+        2,
+    ),
+    (
+        "nyfed_lse",
+        "NY Fed",
+        "https://libertystreeteconomics.newyorkfed.org/feed/",
+        6,
+        168,
+        2,
+    ),
+    (
+        "stlouisfed_blog",
+        "St. Louis Fed",
+        "https://fredblog.stlouisfed.org/feed/",
+        6,
+        168,
+        2,
+    ),
+    (
+        "maritime_exec",
+        "Maritime Executive",
+        "https://maritime-executive.com/articles.rss",
+        10,
+        48,
+        3,
+    ),
+    (
+        "splash247",
+        "Splash 24/7",
+        "https://splash247.com/feed/",
+        8,
+        48,
+        2,
+    ),
     # --- Tier 1: Global Authoritative Financial Media (WSJ / Bloomberg / FT / Reuters) ---
     (
         "wsj_markets",
@@ -1468,6 +1516,27 @@ def _rate_limit_wait_seconds(headers: Any, body: str) -> float | None:
     return wait + 1.0
 
 
+STAGE1_LIGHT_LABELS = {"select", "headlines"}
+GROQ_STAGE1_MODEL = "openai/gpt-oss-20b"
+_LAST_LLM_CALL_MONOTONIC = 0.0
+LLM_MIN_CALL_INTERVAL_SECONDS = float(os.environ.get("LLM_MIN_CALL_INTERVAL", "8.0"))
+
+
+def select_groq_stage_models(label: str, primary_model: str, is_groq: bool) -> list[str]:
+    """Route Stage 1 screening/headline translation to gpt-oss-20b and Stage 2 deep analysis to gpt-oss-120b."""
+    if not is_groq:
+        return [primary_model]
+    if label in STAGE1_LIGHT_LABELS:
+        ordered = [GROQ_STAGE1_MODEL, primary_model, *GROQ_FALLBACK_MODELS]
+    else:
+        ordered = [primary_model, *GROQ_FALLBACK_MODELS]
+    deduped: list[str] = []
+    for m in ordered:
+        if m and m not in deduped:
+            deduped.append(m)
+    return deduped
+
+
 def call_llm_json(
     api_key: str,
     system_prompt: str,
@@ -1479,11 +1548,7 @@ def call_llm_json(
     endpoint = os.environ.get("LLM_BASE_URL", "").strip() or DEFAULT_LLM_BASE_URL
     primary_model = os.environ.get("LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
     is_groq = "groq.com" in endpoint
-    models_to_try = [primary_model]
-    if is_groq:
-        for fallback_model in GROQ_FALLBACK_MODELS:
-            if fallback_model not in models_to_try:
-                models_to_try.append(fallback_model)
+    models_to_try = select_groq_stage_models(label, primary_model, is_groq)
 
     est_tokens = int((len(system_prompt) + len(user_prompt)) / 2.2)
     for model_name in models_to_try:
@@ -1507,6 +1572,12 @@ def call_llm_json(
                 f"[{label}] Calling LLM ({model_name}) with {len(user_prompt)} chars "
                 f"(~{est_tokens} est prompt tokens)..."
             )
+            global _LAST_LLM_CALL_MONOTONIC
+            if is_groq and LLM_MIN_CALL_INTERVAL_SECONDS > 0 and _LAST_LLM_CALL_MONOTONIC > 0:
+                elapsed = time.monotonic() - _LAST_LLM_CALL_MONOTONIC
+                if elapsed < LLM_MIN_CALL_INTERVAL_SECONDS:
+                    time.sleep(LLM_MIN_CALL_INTERVAL_SECONDS - elapsed)
+            _LAST_LLM_CALL_MONOTONIC = time.monotonic()
             try:
                 resp = requests.post(
                     endpoint,

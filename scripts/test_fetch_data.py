@@ -200,5 +200,22 @@ class TestCrossRatiosV4(unittest.TestCase):
         self.assertIn("ratio", ratios["gold_silver"])
 
 
+
+class TestEiaSnapshotsV4(unittest.TestCase):
+    def test_eia_no_key_returns_empty_gracefully(self):
+        self.assertEqual(fetch_data.fetch_eia_inventory_snapshots(api_key=""), {})
+
+    def test_format_eia_crude_snapshot_zero_token(self):
+        snap = fetch_data.format_eia_inventory_snapshot(
+            kind="crude",
+            latest_val=425000.0,
+            prev_val=428500.0,
+            period="2026-12-18",
+        )
+        self.assertIn("原油库存", snap["headline"])
+        self.assertIn("-350", snap["headline"])
+        self.assertEqual(snap["source"], "美国能源信息署 EIA")
+
+
 if __name__ == "__main__":
     unittest.main()
