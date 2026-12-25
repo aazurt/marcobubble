@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { evaluateCrossSignals } from './plain';
+import { evaluateCustomAlerts } from './portfolio';
 import {
   NEWS_NOTIFIED_KEYS_STORAGE_KEY,
   NOTIFICATION_PREFS_STORAGE_KEY,
@@ -13,7 +14,9 @@ const MAX_STORED_NEWS_KEYS = 80;
 
 const DEFAULT_PREFS = {
   newsSummary: true,
-  valuationAlerts: true
+  valuationAlerts: true,
+  backgroundSync: true,
+  dailyDigest: true
 };
 
 export function getNotificationPrefs() {
@@ -29,7 +32,15 @@ export function getNotificationPrefs() {
       valuationAlerts:
         typeof parsed.valuationAlerts === 'boolean'
           ? parsed.valuationAlerts
-          : DEFAULT_PREFS.valuationAlerts
+          : DEFAULT_PREFS.valuationAlerts,
+      backgroundSync:
+        typeof parsed.backgroundSync === 'boolean'
+          ? parsed.backgroundSync
+          : DEFAULT_PREFS.backgroundSync,
+      dailyDigest:
+        typeof parsed.dailyDigest === 'boolean'
+          ? parsed.dailyDigest
+          : DEFAULT_PREFS.dailyDigest
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -162,6 +173,11 @@ export function evaluateAlerts(data) {
       level: sig.tone === 'hot' ? 'danger' : 'warning',
       label: `【${sig.tag}】${sig.title}`
     });
+  }
+
+  const customHits = evaluateCustomAlerts(data?.world_bubble);
+  for (const hit of customHits) {
+    alerts.push(hit);
   }
 
   return alerts;

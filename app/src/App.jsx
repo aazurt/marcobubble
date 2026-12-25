@@ -14,14 +14,17 @@ import AssetBubbleTab from './components/AssetBubbleTab';
 import NewsTab from './components/NewsTab';
 import LockScreen from './components/LockScreen';
 import SettingsModal from './components/SettingsModal';
+import PortfolioModal from './components/PortfolioModal';
 import { unwrapEnvelope } from './utils/crypto';
 import { checkForAppUpdate } from './utils/updater';
 import {
   ensureNotificationChannel,
   evaluateAlerts,
+  getNotificationPrefs,
   maybeSendLocalNotification,
   maybeSendNewsNotifications
 } from './utils/notifications';
+import { syncBackgroundWorkerConfig } from './utils/backgroundSync';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('home');
@@ -34,9 +37,24 @@ export default function App() {
   const [locked, setLocked] = useState(false);
   const [lockError, setLockError] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [portfolioOpen, setPortfolioOpen] = useState(false);
+  const [portfolioTick, setPortfolioTick] = useState(0);
 
   const [updateInfo, setUpdateInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const syncNativeBg = useCallback((overrideKey) => {
+    const key =
+      overrideKey !== undefined
+        ? overrideKey
+        : localStorage.getItem(ACCESS_KEY_STORAGE_KEY) || '';
+    const prefs = getNotificationPrefs();
+    syncBackgroundWorkerConfig({
+      accessKey: key,
+      bgEnabled: prefs.backgroundSync,
+      digestEnabled: prefs.dailyDigest
+    });
+  }, []);
 
   const runUpdateCheck = useCallback(async () => {
     setCheckingUpdate(true);
@@ -50,70 +68,75 @@ export default function App() {
     }
   }, []);
 
-  const fetchAllData = useCallback(async (overrideKey) => {
-    setLoading(true);
-    setError(null);
-    setLockError('');
+  const fetchAllData = useCallback(
+    async (overrideKey) => {
+      setLoading(true);
+      setError(null);
+      setLockError('');
 
-    const keyToUse =
-      overrideKey !== undefined
-        ? overrideKey
-        : localStorage.getItem(ACCESS_KEY_STORAGE_KEY) || '';
+      const keyToUse =
+        overrideKey !== undefined
+          ? overrideKey
+          : localStorage.getItem(ACCESS_KEY_STORAGE_KEY) || '';
 
-    try {
-      const bust = `t=${Date.now()}`;
-      const dataUrl = `${DATA_URL}${DATA_URL.includes('?') ? '&' : '?'}${bust}`;
-      const newsUrl = `${NEWS_URL}${NEWS_URL.includes('?') ? '&' : '?'}${bust}`;
+      try {
+        const bust = `t=${Date.now()}`;
+        const dataUrl = `${DATA_URL}${DATA_URL.includes('?') ? '&' : '?'}${bust}`;
+        const newsUrl = `${NEWS_URL}${NEWS_URL.includes('?') ? '&' : '?'}${bust}`;
 
-      const [dataRes, newsRes] = await Promise.all([
-        fetch(dataUrl, { cache: 'no-store' }),
-        fetch(newsUrl, { cache: 'no-store' }).catch(() => null)
-      ]);
+        const [dataRes, newsRes] = await Promise.all([
+          fetch(dataUrl, { cache: 'no-store' }),
+          fetch(newsUrl, { cache: 'no-store' }).catch(() => null)
+        ]);
 
-      if (!dataRes.ok) {
-        throw new Error(`数据请求失败 (HTTP ${dataRes.status})`);
-      }
-
-      const rawDataEnv = await dataRes.json();
-      const unwrappedData = await unwrapEnvelope(rawDataEnv, keyToUse);
-
-      setIsEncrypted(unwrappedData.encrypted);
-      setLocked(false);
-      setData(unwrappedData.data);
-
-      if (overrideKey !== undefined && unwrappedData.encrypted) {
-        localStorage.setItem(ACCESS_KEY_STORAGE_KEY, overrideKey);
-      }
-
-      if (newsRes && newsRes.ok) {
-        try {
-          const rawNewsEnv = await newsRes.json();
-          const unwrappedNews = await unwrapEnvelope(rawNewsEnv, keyToUse);
-          setNewsData(unwrappedNews.data);
-          maybeSendNewsNotifications(unwrappedNews.data);
-        } catch {
-          // News is optional; keep dashboard working even if news decrypt fails
+        if (!dataRes.ok) {
+          throw new Error(`数据请求失败 (HTTP ${dataRes.status})`);
         }
-      }
 
-      const triggered = evaluateAlerts(unwrappedData.data);
-      if (triggered.length > 0) {
-        maybeSendLocalNotification(unwrappedData.data, triggered);
-      }
-    } catch (err) {
-      if (err.code === 'NEED_ACCESS_KEY' || err.code === 'INVALID_ACCESS_KEY') {
-        setIsEncrypted(true);
-        setLocked(true);
-        if (err.code === 'INVALID_ACCESS_KEY') {
-          setLockError('密码不对，再试一次。');
+        const rawDataEnv = await dataRes.json();
+        const unwrappedData = await unwrapEnvelope(rawDataEnv, keyToUse);
+
+        setIsEncrypted(unwrappedData.encrypted);
+        setLocked(false);
+        setData(unwrappedData.data);
+
+        if (overrideKey !== undefined && unwrappedData.encrypted) {
+          localStorage.setItem(ACCESS_KEY_STORAGE_KEY, overrideKey);
         }
-      } else {
-        setError(`数据加载失败：${err.message}`);
+
+        syncNativeBg(keyToUse);
+
+        if (newsRes && newsRes.ok) {
+          try {
+            const rawNewsEnv = await newsRes.json();
+            const unwrappedNews = await unwrapEnvelope(rawNewsEnv, keyToUse);
+            setNewsData(unwrappedNews.data);
+            maybeSendNewsNotifications(unwrappedNews.data);
+          } catch {
+            // News is optional; keep dashboard working even if news decrypt fails
+          }
+        }
+
+        const triggered = evaluateAlerts(unwrappedData.data);
+        if (triggered.length > 0) {
+          maybeSendLocalNotification(unwrappedData.data, triggered);
+        }
+      } catch (err) {
+        if (err.code === 'NEED_ACCESS_KEY' || err.code === 'INVALID_ACCESS_KEY') {
+          setIsEncrypted(true);
+          setLocked(true);
+          if (err.code === 'INVALID_ACCESS_KEY') {
+            setLockError('密码不对，再试一次。');
+          }
+        } else {
+          setError(`数据加载失败：${err.message}`);
+        }
+      } finally {
+        setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [syncNativeBg]
+  );
 
   useEffect(() => {
     ensureNotificationChannel();
@@ -141,20 +164,23 @@ export default function App() {
 
   const handleSaveKey = (newKey) => {
     localStorage.setItem(ACCESS_KEY_STORAGE_KEY, newKey);
+    syncNativeBg(newKey);
     fetchAllData(newKey);
   };
 
   const handleClearKey = () => {
     localStorage.removeItem(ACCESS_KEY_STORAGE_KEY);
+    syncNativeBg('');
     setData(null);
     setNewsData(null);
     fetchAllData('');
   };
 
   const hasSavedKey = Boolean(localStorage.getItem(ACCESS_KEY_STORAGE_KEY));
-  const latestNewsItem = Array.isArray(newsData?.items) && newsData.items.length > 0
-    ? [...newsData.items].sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0))[0]
-    : null;
+  const latestNewsItem =
+    Array.isArray(newsData?.items) && newsData.items.length > 0
+      ? [...newsData.items].sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0))[0]
+      : null;
 
   if (locked) {
     return (
@@ -231,7 +257,12 @@ export default function App() {
         )}
 
         {data && activeTab === 'home' && (
-          <HomeTab data={data} onNavigate={setActiveTab} />
+          <HomeTab
+            data={data}
+            onNavigate={setActiveTab}
+            onOpenPortfolio={() => setPortfolioOpen(true)}
+            portfolioTick={portfolioTick}
+          />
         )}
 
         {data && activeTab === 'macro' && (
@@ -295,6 +326,18 @@ export default function App() {
         dataUpdatedAt={data?.updated_at}
         newsUpdatedAt={newsData?.updated_at}
         latestNewsItem={latestNewsItem}
+        onPrefsChanged={() => syncNativeBg()}
+        onOpenPortfolio={() => {
+          setSettingsOpen(false);
+          setPortfolioOpen(true);
+        }}
+      />
+
+      <PortfolioModal
+        isOpen={portfolioOpen}
+        onClose={() => setPortfolioOpen(false)}
+        assets={data?.world_bubble || []}
+        onChanged={() => setPortfolioTick((t) => t + 1)}
       />
     </div>
   );

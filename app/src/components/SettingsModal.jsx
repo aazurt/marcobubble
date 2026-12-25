@@ -5,6 +5,7 @@ import {
   saveNotificationPrefs,
   sendTestNotification
 } from '../utils/notifications';
+import { triggerBackgroundCheckNow } from '../utils/backgroundSync';
 
 export default function SettingsModal({
   isOpen,
@@ -18,7 +19,9 @@ export default function SettingsModal({
   onCheckUpdate,
   dataUpdatedAt,
   newsUpdatedAt,
-  latestNewsItem
+  latestNewsItem,
+  onPrefsChanged,
+  onOpenPortfolio
 }) {
   const [newKey, setNewKey] = useState('');
   const [testMsg, setTestMsg] = useState('');
@@ -43,11 +46,18 @@ export default function SettingsModal({
   const handleTogglePref = (field) => {
     const next = saveNotificationPrefs({ [field]: !prefs[field] });
     setPrefs(next);
+    if (onPrefsChanged) onPrefsChanged(next);
   };
 
   const handleTestNotify = async () => {
     setTestMsg('正在发送新闻摘要测试通知...');
     const res = await sendTestNotification(latestNewsItem);
+    setTestMsg(res.message);
+  };
+
+  const handleBgNow = async () => {
+    setTestMsg('正在触发后台静默拉取...');
+    const res = await triggerBackgroundCheckNow();
     setTestMsg(res.message);
   };
 
@@ -110,7 +120,18 @@ export default function SettingsModal({
         </section>
 
         <section className="modal-section">
-          <div className="modal-section-title">通知设置</div>
+          <div className="modal-section-title">仓位体检与提醒</div>
+          <button
+            type="button"
+            className="secondary-action-btn"
+            onClick={onOpenPortfolio}
+          >
+            设置我的大类仓位与自定义提醒
+          </button>
+        </section>
+
+        <section className="modal-section">
+          <div className="modal-section-title">通知与后台推送</div>
           <label className="settings-row settings-toggle-row">
             <span>重要大事摘要通知</span>
             <input
@@ -121,7 +142,7 @@ export default function SettingsModal({
             />
           </label>
           <label className="settings-row settings-toggle-row">
-            <span>贵不贵 / 钱松不松提醒</span>
+            <span>贵不贵 / 共振 / 自定义提醒</span>
             <input
               type="checkbox"
               className="settings-toggle"
@@ -129,8 +150,26 @@ export default function SettingsModal({
               onChange={() => handleTogglePref('valuationAlerts')}
             />
           </label>
+          <label className="settings-row settings-toggle-row">
+            <span>锁屏后台静默推送（每30分钟）</span>
+            <input
+              type="checkbox"
+              className="settings-toggle"
+              checked={prefs.backgroundSync}
+              onChange={() => handleTogglePref('backgroundSync')}
+            />
+          </label>
+          <label className="settings-row settings-toggle-row">
+            <span>每日早 8 点 / 晚 8 点简报</span>
+            <input
+              type="checkbox"
+              className="settings-toggle"
+              checked={prefs.dailyDigest}
+              onChange={() => handleTogglePref('dailyDigest')}
+            />
+          </label>
           <div className="settings-hint">
-            小米 HyperOS 需在「设置 → 应用管理 → marcobubble → 通知管理」中打开「允许通知」与「悬浮通知」。
+            小米 HyperOS 建议在「应用信息 → 通知管理」打开允许通知与悬浮通知，并在「省电策略」选择「无限制」，以确保锁屏后台每 30 分钟稳定推送。
           </div>
           <button
             type="button"
@@ -138,6 +177,13 @@ export default function SettingsModal({
             onClick={handleTestNotify}
           >
             发送一条新闻摘要测试通知
+          </button>
+          <button
+            type="button"
+            className="secondary-action-btn"
+            onClick={handleBgNow}
+          >
+            立即试跑一次后台静默检查
           </button>
           {testMsg && <div className="test-msg">{testMsg}</div>}
         </section>

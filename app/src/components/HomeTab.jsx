@@ -2,14 +2,29 @@ import React, { useState } from 'react';
 import WorldMap from './WorldMap';
 import TempBar from './TempBar';
 import { assetTemp, buildVerdict, evaluateCrossSignalsFull } from '../utils/plain';
+import { getUpcomingMacroEvents } from '../utils/macroCalendar';
+import {
+  evaluateCustomAlerts,
+  evaluatePortfolioHealth,
+  loadPortfolio
+} from '../utils/portfolio';
 
-export default function HomeTab({ data, onNavigate }) {
+export default function HomeTab({ data, onNavigate, onOpenPortfolio, portfolioTick }) {
   const [openSignalId, setOpenSignalId] = useState(null);
   const [radarExpanded, setRadarExpanded] = useState(false);
+  const [calendarExpanded, setCalendarExpanded] = useState(false);
+
   const verdict = buildVerdict(data);
   const { triggered: crossSignals, allRules } = evaluateCrossSignalsFull(data);
+  const upcomingEvents = getUpcomingMacroEvents(data?.upcoming_events, 5);
+  const nextEvent = upcomingEvents[0] || null;
   const assets = data.world_bubble || [];
   const regions = data.regions || [];
+
+  // Re-read local portfolio when portfolioTick changes
+  const alloc = portfolioTick >= 0 ? loadPortfolio() : {};
+  const portfolioHealth = evaluatePortfolioHealth(alloc, assets, data?.macro_pulse?.score);
+  const customHits = evaluateCustomAlerts(assets);
 
   return (
     <div className="tab-content">
@@ -43,6 +58,50 @@ export default function HomeTab({ data, onNavigate }) {
         </div>
       </section>
 
+      {nextEvent && (
+        <section className={`data-card calendar-card ${nextEvent.isSoon ? 'calendar-soon' : ''}`}>
+          <button
+            type="button"
+            className="resonance-radar-bar"
+            onClick={() => setCalendarExpanded((v) => !v)}
+            aria-expanded={calendarExpanded}
+          >
+            <span className="resonance-radar-left">
+              <span className={`calendar-badge ${nextEvent.isSoon ? 'soon' : ''}`}>
+                {nextEvent.countdown}
+              </span>
+              <span className="calendar-next-title">{nextEvent.title}</span>
+            </span>
+            <span className="resonance-radar-right">
+              <span className="resonance-radar-status">
+                {nextEvent.date.slice(5)} {nextEvent.time}
+              </span>
+              <span className="chevron">{calendarExpanded ? '▲' : '▼'}</span>
+            </span>
+          </button>
+
+          {nextEvent.isSoon && !calendarExpanded && (
+            <p className="calendar-watch-inline">{nextEvent.watch}</p>
+          )}
+
+          {calendarExpanded && (
+            <div className="calendar-list">
+              {upcomingEvents.map((ev, i) => (
+                <div key={`${ev.date}-${ev.title}-${i}`} className="calendar-row">
+                  <div className="calendar-row-top">
+                    <strong>{ev.title}</strong>
+                    <span className="calendar-row-time">
+                      {ev.date} {ev.time}（{ev.countdown}）
+                    </span>
+                  </div>
+                  <div className="calendar-row-watch">{ev.watch}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       <section className="data-card resonance-card">
         <button
           type="button"
@@ -60,9 +119,7 @@ export default function HomeTab({ data, onNavigate }) {
           </span>
           <span className="resonance-radar-right">
             <span className="resonance-radar-status">
-              {crossSignals.length > 0
-                ? `触发 ${crossSignals.length} 项`
-                : `6 项均正常`}
+              {crossSignals.length > 0 ? `触发 ${crossSignals.length} 项` : '6 项均正常'}
             </span>
             <span className="chevron">{radarExpanded ? '▲' : '▼'}</span>
           </span>
@@ -130,6 +187,51 @@ export default function HomeTab({ data, onNavigate }) {
                   </span>
                 </div>
                 <div className="radar-rule-cond">{rule.condition}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="data-card portfolio-card">
+        <div className="portfolio-card-head">
+          <h3 className="card-title" style={{ margin: 0 }}>
+            我的仓位体检
+          </h3>
+          <button
+            type="button"
+            className="portfolio-edit-btn"
+            onClick={onOpenPortfolio}
+          >
+            {portfolioHealth ? '调整仓位 / 提醒' : '去设置 →'}
+          </button>
+        </div>
+
+        {portfolioHealth ? (
+          <>
+            <div className={`portfolio-verdict tone-${portfolioHealth.tone}`}>
+              {portfolioHealth.headline}
+            </div>
+            <div className="portfolio-tip">{portfolioHealth.tip}</div>
+            <div className="portfolio-chips">
+              {portfolioHealth.breakdown.map((b) => (
+                <span key={b.id} className="resonance-pill">
+                  {b.label.split('（')[0]} {b.normPct}% · {b.status}
+                </span>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="portfolio-empty">
+            仅保存在手机本地。填一下现金、美股、A股、黄金等大致比例，自动帮你做仓位体检，还能设个人涨跌提醒。
+          </div>
+        )}
+
+        {customHits.length > 0 && (
+          <div className="custom-hits-box">
+            {customHits.map((h) => (
+              <div key={h.id} className="custom-hit-line">
+                {h.label}
               </div>
             ))}
           </div>

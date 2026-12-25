@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.2.6';
+export const APP_VERSION = '3.3.0';
 
 const BASE_PAGES_URL =
   import.meta.env.VITE_PAGES_BASE_URL ||
