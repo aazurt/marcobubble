@@ -1,6 +1,7 @@
 import sys
 import types
 import unittest
+import unittest.mock
 import pandas as pd
 
 for _mod in ("yfinance", "fredapi"):
@@ -291,6 +292,36 @@ class TestDataProfilesV4(unittest.TestCase):
         self.assertEqual(dp.resolve_symbol("3033.HK", mode="commercial"), "KWEB")
         self.assertEqual(dp.resolve_symbol("ZN=F", mode="commercial"), "IEF")
 
+
+
+class TestReportSnapshotsV402(unittest.TestCase):
+    def test_fetch_report_snapshots_covers_central_banks_china_and_ism(self):
+        idx_m = pd.date_range("2025-01-01", periods=16, freq="MS")
+        series_map = {
+            "DFEDTARU": pd.Series([4.50] * 15 + [4.25], index=idx_m),
+            "DFEDTARL": pd.Series([4.25] * 15 + [4.00], index=idx_m),
+            "ECBDFR": pd.Series([3.00] * 15 + [2.75], index=idx_m),
+            "IRSTCI01JPM156N": pd.Series([0.25] * 15 + [0.50], index=idx_m),
+            "CPALTT01CNM659N": pd.Series([0.2] * 15 + [0.4], index=idx_m),
+            "IRSTCI01CNM156N": pd.Series([1.60] * 15 + [1.50], index=idx_m),
+            "INDPRO": pd.Series([100.0 + i * 0.2 for i in range(16)], index=idx_m),
+        }
+
+        def fake_fetch(fred, sid, start):
+            if sid in series_map:
+                return series_map[sid]
+            return pd.Series(dtype=float)
+
+        with (
+            unittest.mock.patch.object(fetch_data, "fetch_fred_series", side_effect=fake_fetch),
+            unittest.mock.patch.object(fetch_data, "fetch_eia_inventory_snapshots", return_value={}),
+        ):
+            snaps = fetch_data.fetch_report_snapshots(object())
+
+        for key in ("us_fomc", "ecb_rate", "boj_rate", "cn_cpi", "cn_lpr", "us_ism"):
+            self.assertIn(key, snaps, f"missing official snapshot for {key}")
+            self.assertTrue(snaps[key].get("takeaway"), f"{key} missing takeaway")
+            self.assertTrue(snaps[key].get("facts"), f"{key} missing facts")
 
 if __name__ == "__main__":
     unittest.main()

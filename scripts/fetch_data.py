@@ -1601,6 +1601,106 @@ def fetch_report_snapshots(fred: Fred) -> dict[str, Any]:
     except Exception as exc:
         print(f"Warning: RSAFS snapshot skipped: {exc}")
 
+    try:
+        upper = fetch_fred_series(fred, "DFEDTARU", start_2y).dropna()
+        lower = fetch_fred_series(fred, "DFEDTARL", start_2y).dropna()
+        if len(upper) >= 2 and len(lower) >= 2:
+            u_now, l_now = round(float(upper.iloc[-1]), 2), round(float(lower.iloc[-1]), 2)
+            u_prev = round(float(upper.iloc[-2]), 2)
+            dt_str = upper.index[-1].strftime("%Y-%m-%d")
+            snapshots["us_fomc"] = {
+                "headline": f"美联储政策利率区间 {l_now:.2f}%–{u_now:.2f}%（{dt_str}）",
+                "takeaway": "高利率维持时间越长越压制高估值资产，进入降息通道则利好股债与黄金。",
+                "detail": f"官方最新联邦基金目标利率区间为 {l_now:.2f}%–{u_now:.2f}%（前值上限 {u_prev:.2f}%）。",
+                "facts": [
+                    {"label": "目标区间", "value": f"{l_now:.2f}%–{u_now:.2f}%"},
+                    {"label": "前值上限", "value": f"{u_prev:.2f}%"},
+                ],
+                "source": "FRED / 美联储",
+            }
+    except Exception as exc:
+        print(f"Warning: FOMC snapshot skipped: {exc}")
+
+    for key, sid, label, src, takeaway in [
+        (
+            "ecb_rate",
+            "ECBDFR",
+            "欧央行存款便利利率",
+            "FRED / 欧洲央行",
+            "欧央行利率变动直接影响欧元强弱与美元指数，间接牵动全球风险偏好。",
+        ),
+        (
+            "boj_rate",
+            "IRSTCI01JPM156N",
+            "日本短端政策利率参考",
+            "FRED / OECD",
+            "日本加息节奏决定日元汇率与全球套息交易资金是否回流，影响日股与美股。",
+        ),
+        (
+            "cn_lpr",
+            "IRSTCI01CNM156N",
+            "中国短端利率参考",
+            "FRED / OECD",
+            "国内利率下行降低实体融资成本，通常利好 A股、港股与地产顺周期链条。",
+        ),
+    ]:
+        try:
+            s = fetch_fred_series(fred, sid, start_2y).dropna()
+            if len(s) >= 2:
+                now_v = round(float(s.iloc[-1]), 2)
+                prev_v = round(float(s.iloc[-2]), 2)
+                dt_str = s.index[-1].strftime("%Y-%m")
+                snapshots[key] = {
+                    "headline": f"{label} {now_v:.2f}%（{dt_str}）",
+                    "takeaway": takeaway,
+                    "detail": f"官方统计最新一期{label}为 {now_v:.2f}%（前值 {prev_v:.2f}%）。",
+                    "facts": [
+                        {"label": "最新利率", "value": f"{now_v:.2f}%"},
+                        {"label": "前值", "value": f"{prev_v:.2f}%"},
+                    ],
+                    "source": src,
+                }
+        except Exception as exc:
+            print(f"Warning: {sid} snapshot skipped: {exc}")
+
+    try:
+        cn_cpi = fetch_fred_series(fred, "CPALTT01CNM659N", start_2y).dropna()
+        if len(cn_cpi) >= 2:
+            now_v = round(float(cn_cpi.iloc[-1]), 2)
+            prev_v = round(float(cn_cpi.iloc[-2]), 2)
+            dt_str = cn_cpi.index[-1].strftime("%Y-%m")
+            snapshots["cn_cpi"] = {
+                "headline": f"中国 CPI 同比 {now_v:+.2f}%（{dt_str}）",
+                "takeaway": "CPI 温和回升反映内需修复，利好国内消费与顺周期板块盈利。",
+                "detail": f"官方统计最新一期中国 CPI 同比为 {now_v:+.2f}%（前值 {prev_v:+.2f}%）。",
+                "facts": [
+                    {"label": "最新同比", "value": f"{now_v:+.2f}%"},
+                    {"label": "前值", "value": f"{prev_v:+.2f}%"},
+                ],
+                "source": "FRED / OECD",
+            }
+    except Exception as exc:
+        print(f"Warning: CPALTT01CNM659N snapshot skipped: {exc}")
+
+    try:
+        indpro = fetch_fred_series(fred, "INDPRO", start_2y).dropna()
+        if len(indpro) >= 14:
+            mom = round(float((indpro.iloc[-1] / indpro.iloc[-2] - 1.0) * 100.0), 2)
+            yoy = round(float((indpro.iloc[-1] / indpro.iloc[-13] - 1.0) * 100.0), 2)
+            dt_str = indpro.index[-1].strftime("%Y-%m")
+            snapshots["us_ism"] = {
+                "headline": f"美国工业产出环比 {mom:+.2f}% / 同比 {yoy:+.2f}%（{dt_str}）",
+                "takeaway": "工业产出维持正增长说明美国制造周期有韧性，利好美股与工业金属。",
+                "detail": f"美联储最新一期美国工业产出环比 {mom:+.2f}%，同比 {yoy:+.2f}%。",
+                "facts": [
+                    {"label": "工业环比", "value": f"{mom:+.2f}%"},
+                    {"label": "工业同比", "value": f"{yoy:+.2f}%"},
+                ],
+                "source": "FRED / 美联储工业产出",
+            }
+    except Exception as exc:
+        print(f"Warning: INDPRO snapshot skipped: {exc}")
+
     snapshots.update(fetch_eia_inventory_snapshots())
     return snapshots
 

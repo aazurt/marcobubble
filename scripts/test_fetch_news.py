@@ -1263,5 +1263,56 @@ class TestGroqStageRoutingV4(unittest.TestCase):
             self.assertIn(required, feed_names)
 
 
+
+class TestReportDigestsArchiveV402(unittest.TestCase):
+    def test_update_report_digests_persists_report_items_and_prunes_expired(self):
+        now_ts = 1_766_670_000
+        old_ts = now_ts - 12 * 86400
+        recent_ts = now_ts - 3 * 86400
+        prev = [
+            {
+                "key": "old1",
+                "title": "FOMC old decision",
+                "takeaway": "太旧应被清理",
+                "facts": [{"label": "利率", "value": "5.0%"}],
+                "ts": old_ts,
+            },
+            {
+                "key": "keep1",
+                "title": "BOJ holds policy rate steady",
+                "title_zh": "日本央行维持利率不变",
+                "takeaway": "日央行按兵不动缓解套息平仓担忧。",
+                "facts": [{"label": "政策利率", "value": "0.50%"}],
+                "ts": recent_ts,
+            },
+        ]
+        ai_items = [
+            {
+                "key": "new_pce",
+                "title": "US Core PCE cools to 2.6%",
+                "title_zh": "美国核心PCE回落至2.6%",
+                "takeaway": "通胀缓和打开降息空间。",
+                "what": "核心PCE符合预期。",
+                "facts": [{"label": "核心PCE", "value": "2.6%"}],
+                "source": "Reuters",
+                "url": "https://example.com/pce",
+                "ts": now_ts - 3600,
+            },
+            {
+                "key": "non_report",
+                "title": "Random celebrity launches drink",
+                "title_zh": "某明星推出新饮料",
+                "takeaway": "与宏观无关",
+                "facts": [],
+                "ts": now_ts - 1800,
+            },
+        ]
+        archived = fn.update_report_digests(prev, ai_items, now_ts=now_ts, retention_days=10)
+        keys = [d["key"] for d in archived]
+        self.assertIn("new_pce", keys)
+        self.assertIn("keep1", keys)
+        self.assertNotIn("old1", keys)
+        self.assertNotIn("non_report", keys)
+
 if __name__ == "__main__":
     unittest.main()

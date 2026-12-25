@@ -10,6 +10,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '看是否降息及最新点阵图；表态偏硬则美股、黄金和美债承压。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '利率决议', '降息', '加息']
   },
@@ -19,6 +20,7 @@ const FIXED_EVENTS = [
     title: '欧洲央行 (ECB) 利率决议',
     region: '欧洲',
     category: '央行',
+    snapshotKey: 'ecb_rate',
     watch: '影响欧元与美元指数强弱，间接带动全球风险偏好。',
     matchKeywords: ['ecb', 'lagarde', 'european central bank', '欧央行', '欧洲央行']
   },
@@ -28,6 +30,7 @@ const FIXED_EVENTS = [
     title: '日本央行 (BOJ) 利率决议',
     region: '日本',
     category: '央行',
+    snapshotKey: 'boj_rate',
     watch: '若日本超预期加息，日元飙升易引发套息交易平仓，冲击日股与美股。',
     matchKeywords: ['boj', 'bank of japan', 'ueda', '日本央行', '日央行']
   },
@@ -38,6 +41,7 @@ const FIXED_EVENTS = [
     title: '日本央行 (BOJ) 利率决议',
     region: '日本',
     category: '央行',
+    snapshotKey: 'boj_rate',
     watch: '关注日本加息节奏与通胀展望，直接影响日元和日经指数。',
     matchKeywords: ['boj', 'bank of japan', 'ueda', '日本央行', '日央行']
   },
@@ -47,6 +51,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '全年首个议息决议，决定开年利率基调；偏鸽利好美股黄金。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '利率决议']
   },
@@ -56,6 +61,7 @@ const FIXED_EVENTS = [
     title: '欧洲央行 (ECB) 利率决议',
     region: '欧洲',
     category: '央行',
+    snapshotKey: 'ecb_rate',
     watch: '关注欧元区降息步伐与经济增速指引。',
     matchKeywords: ['ecb', 'lagarde', 'european central bank', '欧央行', '欧洲央行']
   },
@@ -65,6 +71,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议（含点阵图）',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '季度重磅决议并更新全年点阵图，通常会引发美股、美债和黄金剧烈波动。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '点阵图']
   },
@@ -74,6 +81,7 @@ const FIXED_EVENTS = [
     title: '日本央行 (BOJ) 利率决议',
     region: '日本',
     category: '央行',
+    snapshotKey: 'boj_rate',
     watch: '春斗加薪结果出炉后的关键议息，决定日本是否继续紧缩。',
     matchKeywords: ['boj', 'bank of japan', 'ueda', '日本央行', '日央行']
   },
@@ -83,6 +91,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '关注美联储对通胀黏性和就业降温的最新判断。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '利率决议']
   },
@@ -92,6 +101,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议（含点阵图）',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '年中重磅点阵图更新，决定下半年降息次数预期。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '点阵图']
   },
@@ -101,6 +111,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '关注夏季通胀与油价传导是否改变美联储路线。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '利率决议']
   },
@@ -110,6 +121,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议（含点阵图）',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '秋季点阵图更新，历来是美股波动率放大的窗口。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '点阵图']
   },
@@ -119,6 +131,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '年底前关键利率指引。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '利率决议']
   },
@@ -128,6 +141,7 @@ const FIXED_EVENTS = [
     title: '美联储 FOMC 利率决议（含点阵图）',
     region: '美国',
     category: '央行',
+    snapshotKey: 'us_fomc',
     watch: '收官议息并给出下一年利率路径。',
     matchKeywords: ['fomc', 'federal reserve', 'powell', '美联储', '点阵图']
   }
@@ -188,6 +202,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '美国 ISM 制造业 PMI',
       region: '美国',
       category: '景气/行业',
+      snapshotKey: 'us_ism',
       watch: '50 是荣枯线：高于 50 说明美国工业扩张（利好美股与铜），跌破则警惕经济放缓。',
       matchKeywords: ['ism', 'manufacturing pmi', '制造业pmi', '美国制造业']
     });
@@ -259,6 +274,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '中国 CPI & PPI 通胀报告（统计局）',
       region: '中国',
       category: '通胀',
+      snapshotKey: 'cn_cpi',
       watch: '看内需恢复与工业品出厂价是否企稳回升，决定消费与顺周期板块盈利预期。',
       matchKeywords: ['china cpi', 'china ppi', 'deflation', '中国cpi', 'ppi', '统计局']
     });
@@ -292,6 +308,7 @@ function generateMonthlyChinaUsReports(nowDate) {
       title: '中国 LPR 贷款市场报价利率',
       region: '中国',
       category: '央行',
+      snapshotKey: 'cn_lpr',
       watch: '1年期与5年期 LPR 决定企业贷款与房贷利率；若下调，直接利好 A股/港股与地产链。',
       matchKeywords: ['lpr', 'loan prime rate', 'pboc', '贷款市场报价利率', '降息']
     });
@@ -365,39 +382,47 @@ function parseBeijingToEpochMs(dateStr, timeStr) {
 
 function matchNewsSummary(ev, newsData) {
   const keywords = (ev.matchKeywords || []).map((k) => k.toLowerCase());
-  if (!keywords.length || !newsData) return null;
+  if (!keywords.length || !newsData) return { aiDigest: null, wireDigest: null };
 
-  const items = Array.isArray(newsData.items) ? newsData.items : [];
+  const liveItems = Array.isArray(newsData.items) ? newsData.items : [];
+  const archivedItems = Array.isArray(newsData.report_digests) ? newsData.report_digests : [];
+  const aiPool = [...liveItems, ...archivedItems];
   const headlines = Array.isArray(newsData.headlines) ? newsData.headlines : [];
 
-  // Prefer AI-explained Tier-1 items within [-24h, +7d] of the report release time
+  // Prefer AI-explained Tier-1 items (live + 10-day archived report_digests) within [-24h, +7d]
   const windowStart = ev.tsMs - 24 * 3600 * 1000;
   const windowEnd = ev.tsMs + 7 * 24 * 3600 * 1000;
 
-  for (const item of items) {
+  let aiDigest = null;
+  for (const item of aiPool) {
     const itemMs = Number(item.ts || 0) * 1000;
     if (itemMs && (itemMs < windowStart || itemMs > windowEnd)) continue;
     const hay = `${item.title || ''} ${item.title_zh || ''} ${item.what || ''} ${item.takeaway || ''}`.toLowerCase();
     if (keywords.some((kw) => hay.includes(kw))) {
-      return {
-        type: 'ai',
-        title: item.title_zh || item.title,
-        takeaway: item.takeaway || item.summary_zh || '',
-        what: item.what || '',
-        facts: Array.isArray(item.facts) ? item.facts.slice(0, 3) : [],
-        source: item.source || '',
-        url: item.url || ''
-      };
+      const takeaway = item.takeaway || item.summary_zh || '';
+      const facts = Array.isArray(item.facts) ? item.facts.slice(0, 3) : [];
+      if (takeaway || facts.length > 0) {
+        aiDigest = {
+          type: 'ai',
+          title: item.title_zh || item.title,
+          takeaway,
+          what: item.what || '',
+          facts,
+          source: item.source || '',
+          url: item.url || ''
+        };
+        break;
+      }
     }
   }
 
-  // Fallback to Tier-2 translated headlines wire
+  let wireDigest = null;
   for (const row of headlines) {
     const rowMs = Number(row.ts || 0) * 1000;
     if (rowMs && (rowMs < windowStart || rowMs > windowEnd)) continue;
     const hay = `${row.title || ''} ${row.title_zh || ''}`.toLowerCase();
     if (keywords.some((kw) => hay.includes(kw))) {
-      return {
+      wireDigest = {
         type: 'wire',
         title: row.title_zh || row.title,
         takeaway: '',
@@ -406,14 +431,15 @@ function matchNewsSummary(ev, newsData) {
         source: row.source || '',
         url: row.url || ''
       };
+      break;
     }
   }
 
-  return null;
+  return { aiDigest, wireDigest };
 }
 
-export function getMacroReportBoard(newsData = null, reportSnapshots = null) {
-  const nowMs = Date.now();
+export function getMacroReportBoard(newsData = null, reportSnapshots = null, nowDateInput = null) {
+  const nowMs = nowDateInput ? new Date(nowDateInput).getTime() : Date.now();
   const nowDate = new Date(nowMs);
   const allRaw = [...FIXED_EVENTS, ...generateMonthlyChinaUsReports(nowDate)];
 
@@ -449,19 +475,37 @@ export function getMacroReportBoard(newsData = null, reportSnapshots = null) {
       if (!recentMap.has(key)) {
         const daysAgo = Math.max(1, Math.floor(Math.abs(diffMs) / (24 * 3600 * 1000)));
         const enriched = { ...ev, tsMs };
-        let digest = matchNewsSummary(enriched, newsData);
-        if (!digest && ev.snapshotKey && reportSnapshots && reportSnapshots[ev.snapshotKey]) {
-          const snap = reportSnapshots[ev.snapshotKey];
+        const { aiDigest, wireDigest } = matchNewsSummary(enriched, newsData);
+        const snap = ev.snapshotKey && reportSnapshots ? reportSnapshots[ev.snapshotKey] : null;
+        const officialDigest = snap
+          ? {
+              type: 'official',
+              title: snap.headline || ev.title,
+              takeaway: snap.takeaway || ev.watch || '',
+              what: snap.detail || '',
+              facts: Array.isArray(snap.facts) ? snap.facts : [],
+              source: snap.source || '官方统计',
+              url: ''
+            }
+          : null;
+
+        let digest = null;
+        if (aiDigest) {
           digest = {
-            type: 'official',
-            title: snap.headline || ev.title,
-            takeaway: snap.takeaway || '',
-            what: snap.detail || '',
-            facts: Array.isArray(snap.facts) ? snap.facts : [],
-            source: snap.source || '官方统计',
-            url: ''
+            ...aiDigest,
+            takeaway: aiDigest.takeaway || officialDigest?.takeaway || ev.watch || '',
+            facts: aiDigest.facts.length > 0 ? aiDigest.facts : (officialDigest?.facts || [])
+          };
+        } else if (officialDigest) {
+          digest = officialDigest;
+        } else if (wireDigest) {
+          digest = {
+            ...wireDigest,
+            takeaway: ev.watch || '',
+            what: wireDigest.source ? `${wireDigest.title}（${wireDigest.source}）` : wireDigest.title
           };
         }
+
         recentMap.set(key, {
           ...enriched,
           daysAgoLabel: daysAgo === 1 ? '昨天已发布' : `${daysAgo}天前已发布`,

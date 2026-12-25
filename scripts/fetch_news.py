@@ -2468,6 +2468,77 @@ def build_fallback_items(raw_items: list[dict[str, Any]], limit: int = 15) -> li
     return fallback
 
 
+REPORT_DIGEST_KEYWORDS = (
+    "fomc", "federal reserve", "powell", "美联储", "利率决议",
+    "ecb", "lagarde", "european central bank", "欧央行", "欧洲央行",
+    "boj", "bank of japan", "ueda", "日本央行", "日央行",
+    "nonfarm", "payrolls", "jobs report", "非农", "就业报告",
+    "cpi", "consumer price", "pce", "personal consumption", "通胀", "核心pce",
+    "retail sales", "美国零售", "零售销售",
+    "ism", "manufacturing pmi", "pmi", "制造业",
+    "lpr", "loan prime rate", "pboc", "社融", "新增贷款", "中国出口", "贸易顺差",
+    "opec", "欧佩克", "原油报告",
+    "korea exports", "韩国出口", "semiconductor sales", "半导体销售", "taiwan export orders", "外销订单",
+)
+
+
+def update_report_digests(
+    previous_digests: list[dict[str, Any]] | None,
+    ai_items: list[dict[str, Any]] | None,
+    now_ts: float | None = None,
+    retention_days: int = 10,
+    max_items: int = 24,
+) -> list[dict[str, Any]]:
+    """Archive Tier-1 AI items related to major macro/industry reports for 10 days (0 extra tokens)."""
+    now = float(now_ts if now_ts is not None else time.time())
+    cutoff = now - retention_days * 86400
+    merged: dict[str, dict[str, Any]] = {}
+
+    for row in (previous_digests or []):
+        if not isinstance(row, dict):
+            continue
+        ts = float(row.get("ts") or 0)
+        if ts and ts < cutoff:
+            continue
+        k = str(row.get("key") or row.get("url") or row.get("title") or "").strip()
+        if k:
+            merged[k] = row
+
+    for item in (ai_items or []):
+        if not isinstance(item, dict):
+            continue
+        takeaway = str(item.get("takeaway") or item.get("summary_zh") or "").strip()
+        facts = item.get("facts") if isinstance(item.get("facts"), list) else []
+        if not takeaway and not facts:
+            continue
+        hay = " ".join(
+            str(item.get(fld) or "") for fld in ("title", "title_zh", "what", "takeaway")
+        ).lower()
+        if not any(kw in hay for kw in REPORT_DIGEST_KEYWORDS):
+            continue
+        ts = float(item.get("ts") or now)
+        if ts < cutoff:
+            continue
+        k = str(item.get("key") or item.get("url") or item.get("title") or "").strip()
+        if not k:
+            continue
+        merged[k] = {
+            "key": k,
+            "title": item.get("title", ""),
+            "title_zh": item.get("title_zh", ""),
+            "takeaway": takeaway,
+            "what": item.get("what", ""),
+            "facts": facts[:3],
+            "source": item.get("source", ""),
+            "url": item.get("url", ""),
+            "ts": int(ts),
+        }
+
+    ordered = sorted(merged.values(), key=lambda x: float(x.get("ts") or 0), reverse=True)
+    return ordered[:max_items]
+
+
+
 def build_news_payload(
     previous: dict[str, Any] | None = None,
     limit: int = MAX_PICKS,
@@ -2600,6 +2671,10 @@ def build_news_payload(
     )
     if run_tokens:
         print(f"[budget] this run used ~{run_tokens} tokens; today's total ~{total_tokens}")
+    prev_digests = previous.get("report_digests") if isinstance(previous, dict) else []
+    report_digests = update_report_digests(
+        prev_digests, final_items if ai_enabled else [], now_ts=time.time()
+    )
     return {
         "engine": ENGINE_VERSION,
         "ai_enabled": ai_enabled,
@@ -2609,6 +2684,7 @@ def build_news_payload(
         "candidates_sig": signature,
         "llm_usage": {"date": today_str, "tokens": total_tokens},
         "headlines": headlines,
+        "report_digests": report_digests,
         "items": final_items,
     }
 
